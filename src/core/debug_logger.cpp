@@ -6,7 +6,7 @@ FILE *DebugLogger::logFile = nullptr;
 void DebugLogger::Init() {
   logFile = fopen("debug.log", "w");
   if (logFile) {
-    fprintf(logFile, "=== PSP-BookReader Debug Log ===\n");
+    fprintf(logFile, "=== PSPReader Debug Log ===\n");
     fflush(logFile);
   }
 }

@@ -1,14 +1,30 @@
-PSP-BookReader Release Package
+PSPReader v2.0.0 Release Package
 
 Install:
 
-1. Copy the included `PSP-BookReader` folder into `PSP/GAME/` on your Memory Stick.
-2. Keep the `fonts/` directory next to `EBOOT.PBP`.
-3. Put your `.epub` files where the app can index them.
-4. Launch PSP-BookReader from the PSP Game menu.
+1. Copy the included `PSPReader` folder into `PSP/GAME/` on your Memory Stick.
+2. Keep the `fonts/`, `hyph/` and `assets/` directories next to `EBOOT.PBP`.
+3. Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
+4. Launch PSPReader from the PSP Game menu.
+
+Reader controls:
+
+- Right / R: next page. Left / L: previous page.
+- Up / Down: text size.
+- Square: bookmark this page.
+- Triangle: Contents & Bookmarks.
+- Circle: rotate.
+- Select: settings.
+- Start: library.
 
 Included:
 
-- `PSP-BookReader/EBOOT.PBP`
-- `PSP-BookReader/fonts/Inter-Regular.ttf`
-- `PSP-BookReader/fonts/DroidSansFallback.ttf`
+- `PSPReader/EBOOT.PBP`
+- `PSPReader/fonts/PTSerif-{Regular,Bold,Italic,BoldItalic}.ttf` (OFL 1.1)
+- `PSPReader/fonts/Inter-{Regular,Bold,Italic,BoldItalic}.ttf` (OFL 1.1)
+- `PSPReader/fonts/DroidSansFallback.ttf` (Apache 2.0)
+- `PSPReader/assets/logo_small.png`: splash logo
+- `PSPReader/hyph/*.pat`: hyphenation patterns (see hyph/LICENSES.txt)
+
+Upgrading from PSP-BookReader 1.x: move `books/`, `config.bin` and `progress.bin`
+from `PSP/GAME/PSP-BookReader` into `PSP/GAME/PSPReader`.

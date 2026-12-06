@@ -2,10 +2,13 @@
 #include "debug_logger.h"
 #include "miniz.h"
 #include "pugixml.hpp"
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 EpubReader::EpubReader() : zipArchive(nullptr) {
   // Clear metadata
@@ -94,6 +97,129 @@ bool EpubReader::ReadContainerXml(char *outPath) {
   return true;
 }
 
+// Decodes %XX escapes in EPUB hrefs ("Chapter%201.xhtml").
+static std::string UrlDecode(const std::string &in) {
+  std::string out;
+  for (size_t i = 0; i < in.size(); i++) {
+    if (in[i] == '%' && i + 2 < in.size() && isxdigit((unsigned char)in[i + 1]) &&
+        isxdigit((unsigned char)in[i + 2])) {
+      out += (char)strtol(in.substr(i + 1, 2).c_str(), nullptr, 16);
+      i += 2;
+    } else {
+      out += in[i];
+    }
+  }
+  return out;
+}
+
+// Resolves "a/b/../c.xhtml" style paths relative to the archive root.
+static std::string NormalizePath(const std::string &path) {
+  std::vector<std::string> parts;
+  size_t start = 0;
+  while (start <= path.size()) {
+    size_t slash = path.find('/', start);
+    std::string part = path.substr(start, slash == std::string::npos
+                                              ? std::string::npos
+                                              : slash - start);
+    if (part == "..") {
+      if (!parts.empty())
+        parts.pop_back();
+    } else if (!part.empty() && part != ".") {
+      parts.push_back(part);
+    }
+    if (slash == std::string::npos)
+      break;
+    start = slash + 1;
+  }
+  std::string out;
+  for (size_t i = 0; i < parts.size(); i++) {
+    if (i)
+      out += '/';
+    out += parts[i];
+  }
+  return out;
+}
+
+static std::string ResolveHref(const std::string &baseDir, const char *href) {
+  std::string s = href ? href : "";
+  size_t hash = s.find('#');
+  if (hash != std::string::npos)
+    s = s.substr(0, hash);
+  return NormalizePath(baseDir + UrlDecode(s));
+}
+
+// Collapses runs of whitespace in a TOC label.
+static std::string CleanLabel(const std::string &in) {
+  std::string out;
+  bool space = false;
+  for (char c : in) {
+    if (c == ' ' || c == 9 || c == 10 || c == 13) {
+      space = !out.empty();
+    } else {
+      if (space)
+        out += ' ';
+      out += c;
+      space = false;
+    }
+  }
+  return out;
+}
+
+// Concatenated text of a node and its descendants.
+static void CollectText(pugi::xml_node node, std::string &out) {
+  for (pugi::xml_node c : node.children()) {
+    if (c.type() == pugi::node_pcdata || c.type() == pugi::node_cdata)
+      out += c.value();
+    else if (c.type() == pugi::node_element)
+      CollectText(c, out);
+  }
+}
+
+// EPUB 3 navigation document: every <a href> inside the toc <nav>.
+static void CollectNavLinks(pugi::xml_node node, const std::string &navDir,
+                            std::map<std::string, std::string> &hrefToTitle) {
+  for (pugi::xml_node c : node.children()) {
+    if (c.type() != pugi::node_element)
+      continue;
+    const char *name = c.name();
+    const char *colon = strchr(name, ':');
+    if (colon)
+      name = colon + 1;
+    if (strcmp(name, "a") == 0) {
+      const char *href = c.attribute("href").value();
+      if (href && href[0]) {
+        std::string label;
+        CollectText(c, label);
+        label = CleanLabel(label);
+        std::string full = ResolveHref(navDir, href);
+        if (!label.empty() && hrefToTitle.find(full) == hrefToTitle.end())
+          hrefToTitle[full] = label;
+      }
+    }
+    CollectNavLinks(c, navDir, hrefToTitle);
+  }
+}
+
+static pugi::xml_node FindTocNav(pugi::xml_node node) {
+  for (pugi::xml_node c : node.children()) {
+    if (c.type() != pugi::node_element)
+      continue;
+    const char *name = c.name();
+    const char *colon = strchr(name, ':');
+    if (colon)
+      name = colon + 1;
+    if (strcmp(name, "nav") == 0) {
+      const char *type = c.attribute("epub:type").value();
+      if (type && strstr(type, "toc"))
+        return c;
+    }
+    pugi::xml_node found = FindTocNav(c);
+    if (found)
+      return found;
+  }
+  return pugi::xml_node();
+}
+
 // Recursive helper for NCX parsing
 void RecursiveParseNcx(pugi::xml_node parent, const std::string &rootDir,
                        std::map<std::string, std::string> &hrefToTitle) {
@@ -103,13 +229,8 @@ void RecursiveParseNcx(pugi::xml_node parent, const std::string &rootDir,
     const char *src = navPoint.child("content").attribute("src").value();
 
     if (label && src) {
-      std::string srcStr = src;
-      size_t hash = srcStr.find('#');
-      if (hash != std::string::npos)
-        srcStr = srcStr.substr(0, hash);
-
-      // Resolve relative path
-      std::string fullHref = rootDir + srcStr;
+      // Resolve relative to the NCX file's directory
+      std::string fullHref = ResolveHref(rootDir, src);
 
       // Only use the first title encountered for a href to avoid overwriting
       // main chapters with sub-sections
@@ -153,6 +274,7 @@ bool EpubReader::ParseContentOpf(const uint8_t *data, size_t size,
   const char *ncxId = package.child("spine").attribute("toc").value();
   std::map<std::string, std::string> manifestHrefs;
   std::string ncxHref = "";
+  std::string navHref = "";
 
   pugi::xml_node manifest = package.child("manifest");
   for (pugi::xml_node item : manifest.children("item")) {
@@ -160,8 +282,11 @@ bool EpubReader::ParseContentOpf(const uint8_t *data, size_t size,
     const char *itemHref = item.attribute("href").value();
     const char *itemProps = item.attribute("properties").value();
 
-    std::string fullHref = rootDir + itemHref;
+    std::string fullHref = ResolveHref(rootDir, itemHref);
     manifestHrefs[itemId] = fullHref;
+
+    if (itemProps && strstr(itemProps, "nav") && navHref.empty())
+      navHref = fullHref;
 
     // Detect cover (EPUB 2 ID match or EPUB 3 property)
     if ((!coverId.empty() && strcmp(itemId, coverId.c_str()) == 0) ||
@@ -185,10 +310,32 @@ bool EpubReader::ParseContentOpf(const uint8_t *data, size_t size,
     if (ncxData) {
       pugi::xml_document ncxDoc;
       if (ncxDoc.load_buffer(ncxData, ncxSize)) {
-        RecursiveParseNcx(ncxDoc.child("ncx").child("navMap"), rootDir,
+        size_t slash = ncxHref.find_last_of('/');
+        std::string ncxDir =
+            slash == std::string::npos ? "" : ncxHref.substr(0, slash + 1);
+        RecursiveParseNcx(ncxDoc.child("ncx").child("navMap"), ncxDir,
                           hrefToTitle);
       }
       mz_free(ncxData);
+    }
+  }
+
+  // EPUB 3 books may only have a navigation document.
+  if (hrefToTitle.empty() && !navHref.empty()) {
+    mz_zip_archive *zip = (mz_zip_archive *)zipArchive;
+    size_t navSize;
+    void *navData =
+        mz_zip_reader_extract_file_to_heap(zip, navHref.c_str(), &navSize, 0);
+    if (navData) {
+      pugi::xml_document navDoc;
+      if (navDoc.load_buffer(navData, navSize)) {
+        size_t slash = navHref.find_last_of('/');
+        std::string navDir =
+            slash == std::string::npos ? "" : navHref.substr(0, slash + 1);
+        pugi::xml_node toc = FindTocNav(navDoc);
+        CollectNavLinks(toc ? toc : navDoc.root(), navDir, hrefToTitle);
+      }
+      mz_free(navData);
     }
   }
 

@@ -1,5 +1,5 @@
-TARGET = PSP-BookReader
-OBJS = src/core/main.o src/core/debug_logger.o lib/pugixml/pugixml.o lib/miniz/miniz.o src/epub/epub_reader.o src/input/input_handler.o src/renderer/text_renderer.o src/renderer/cover_renderer.o src/parser/html_text_extractor.o src/library/library_manager.o
+TARGET = PSPReader
+OBJS = src/core/main.o src/core/debug_logger.o lib/pugixml/pugixml.o lib/miniz/miniz.o src/epub/epub_reader.o src/input/input_handler.o src/renderer/text_renderer.o src/renderer/cover_renderer.o src/parser/html_text_extractor.o src/library/library_manager.o src/text/hyphenator.o
 
 INCDIR = include lib/pugixml lib/miniz $(shell psp-config --psp-prefix)/include/SDL2
 CFLAGS = -O2 -G0 -Wall
@@ -11,8 +11,9 @@ LDFLAGS =
 LIBS = -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lSDL2main -lSDL2 -lGL -lz -lstdc++ -lpng -ljpeg -lpspvfpu -lpsphprm -lpspaudio -lpspvram -lpspgu -lpspgum -lpsppower -lpsprtc -lpspdebug -lpspdisplay -lpspge -lpspctrl
 
 EXTRA_TARGETS = EBOOT.PBP
-PSP_EBOOT_TITLE = PSP-BookReader
+PSP_EBOOT_TITLE = PSPReader
 PSP_EBOOT_ICON = ICON0.PNG
+PSP_EBOOT_PIC1 = PIC1.PNG
 PSP_EBOOT_ADATA = fonts/Inter-Regular.ttf
 
 PSPSDK=$(shell psp-config --pspsdk-path 2>/dev/null)
@@ -28,15 +29,18 @@ endif
 # SDL2-needing text_renderer.h; DebugLogger) are stubbed in tests/stubs,
 # so this builds and runs on any host.
 HOSTCXX ?= c++
+# -g1 works with both GCC and Clang (-gline-tables-only is Clang-only).
+HOSTDBGFLAGS ?= -g1
 
 .PHONY: host-test
 host-test: tests/host_test.cpp tests/stubs/text_renderer.h \
            tests/stubs/debug_logger.h tests/stubs/html_text_extractor.h \
            src/core/blank_line_layout.h \
-           src/parser/html_text_extractor.cpp
+           src/parser/html_text_extractor.cpp src/text/hyphenator.cpp \
+           include/hyphenator.h hyph/en.pat
 	cmp -s tests/stubs/html_text_extractor.h include/html_text_extractor.h || { echo 'tests/stubs/html_text_extractor.h is out of sync with include/html_text_extractor.h - refresh it with: cp include/html_text_extractor.h tests/stubs/'; exit 1; }
-	$(HOSTCXX) -std=c++11 -Wall -Wextra -gline-tables-only \
+	$(HOSTCXX) -std=c++11 -Wall -Wextra $(HOSTDBGFLAGS) \
 	  -fsanitize=address,undefined \
 	  -Itests/stubs -Isrc/core -Iinclude tests/host_test.cpp \
-	  src/parser/html_text_extractor.cpp -o host-test
+	  src/parser/html_text_extractor.cpp src/text/hyphenator.cpp -o host-test
 	./host-test --fuzz 20000; rc=$$?; rm -f host-test; rm -rf host-test.dSYM; exit $$rc

@@ -21,6 +21,19 @@ enum class TextStyle {
 
 enum class FontMode { SMART, INTER_ONLY, FALLBACK_ONLY };
 
+// Font faces inside a family. Bold/italic come from real font files when
+// present (fonts/<Family>-Bold.ttf etc.) and are synthesized by SDL_ttf
+// from the regular face otherwise.
+enum FontFace {
+  FACE_REGULAR = 0,
+  FACE_BOLD = 1,
+  FACE_ITALIC = 2,
+  FACE_BOLD_ITALIC = 3,
+};
+
+static const int kStyleCount = 6;
+static const int kFaceCount = 4;
+
 class TextRenderer {
 public:
   TextRenderer();
@@ -29,15 +42,21 @@ public:
   bool Initialize(SDL_Renderer *sdlRenderer);
   void Shutdown();
 
+  // Sets the scale for body text styles. SMALL (UI chrome) never scales.
   bool LoadFont(float scale);
+
+  // Reading font family: FontFamily::SERIF or FontFamily::SANS.
+  void SetFontFamily(FontFamily family);
+  FontFamily GetFontFamily() const { return family; }
 
   void SetFontMode(FontMode mode);
 
   void RenderText(const char *text, int x, int y, uint32_t color,
-                  TextStyle style = TextStyle::NORMAL, float angle = 0.0f);
+                  TextStyle style = TextStyle::NORMAL, float angle = 0.0f,
+                  int face = FACE_REGULAR);
   void RenderTextWithKey(const char *text, uint64_t key, int x, int y,
                          uint32_t color, TextStyle style = TextStyle::NORMAL,
-                         float angle = 0.0f);
+                         float angle = 0.0f, int face = FACE_REGULAR);
 
   void RenderTextCentered(const char *text, int y, uint32_t color,
                           TextStyle style = TextStyle::NORMAL,
@@ -47,17 +66,21 @@ public:
                                  TextStyle style = TextStyle::NORMAL,
                                  float angle = 0.0f);
 
-  int MeasureTextWidth(const char *text, TextStyle style = TextStyle::NORMAL);
-  int MeasureTextWidthWithKey(const char *text, uint64_t key, TextStyle style);
+  int MeasureTextWidth(const char *text, TextStyle style = TextStyle::NORMAL,
+                       int face = FACE_REGULAR);
+  int MeasureTextWidthWithKey(const char *text, uint64_t key, TextStyle style,
+                              int face = FACE_REGULAR);
   int GetLineHeight(TextStyle style = TextStyle::NORMAL);
+  int GetAscent(TextStyle style = TextStyle::NORMAL);
 
-  uint64_t GetCacheKey(const char *text, TextStyle style);
+  uint64_t GetCacheKey(const char *text, TextStyle style,
+                       int face = FACE_REGULAR);
 
   float GetFontScale() const { return fontScale; }
 
   void ClearCache();
   void ClearMetricsCache();
-  bool IsValid() const { return !fonts.empty(); }
+  bool IsValid();
 
   void SetTheme(Theme theme);
   const ThemeColors &GetThemeColors() const { return themeColors; }
@@ -65,10 +88,20 @@ public:
 private:
   ThemeColors themeColors;
   SDL_Renderer *renderer;
-  std::unordered_map<TextStyle, TTF_Font *> fonts;
-  std::unordered_map<TextStyle, TTF_Font *> fallbackFonts;
   float fontScale;
   FontMode currentMode;
+  FontFamily family;
+
+  // Lazily opened fonts, indexed [style][face].
+  TTF_Font *primary[kStyleCount][kFaceCount];
+  TTF_Font *fallback[kStyleCount][kFaceCount];
+  bool primaryTried[kStyleCount][kFaceCount];
+  bool fallbackTried[kStyleCount][kFaceCount];
+
+  TTF_Font *GetPrimary(TextStyle style, int face);
+  TTF_Font *GetFallback(TextStyle style, int face);
+  TTF_Font *PickFont(const char *text, TextStyle style, int face);
+  int PixelSize(TextStyle style) const;
 
   struct CachedTexture {
     SDL_Texture *texture;
@@ -76,8 +109,6 @@ private:
     std::list<uint64_t>::iterator lruIt;
   };
 
-  // Cache key will now include the style
-  // Cache key will now be a numeric hash
   std::unordered_map<uint64_t, CachedTexture> cache;
   struct MetricsEntry {
     int width;
@@ -88,10 +119,10 @@ private:
 
   void CleanupCache();
   void CloseFonts();
-  // Use a combined hash of string + style for faster lookups
-  // uint64_t GetCacheKey(const char *text, TextStyle style); // Moved to public
 
-  const size_t MAX_CACHE_SIZE = 120;
-  const size_t MAX_METRICS_CACHE_SIZE = 1000;
+  // Words are cached individually (justified text positions each word),
+  // so the cache holds a few pages' worth of words.
+  const size_t MAX_CACHE_SIZE = 450;
+  const size_t MAX_METRICS_CACHE_SIZE = 2000;
   std::list<uint64_t> lruList;
 };

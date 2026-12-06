@@ -166,12 +166,19 @@ bool InputHandler::IsPressed(uint32_t bit) {
   return pressed;
 }
 
+// Circle (rotate) and Square (bookmark) have their own reader actions, so
+// only the D-pad and shoulder buttons turn pages.
 bool InputHandler::NextPage() {
-  return IsPressed(BTN_RIGHT) || IsPressed(BTN_CIRCLE) || IsPressed(BTN_R);
+  bool r = IsPressed(BTN_RIGHT);
+  bool t = IsPressed(BTN_R);
+  return r || t;
 }
 bool InputHandler::PrevPage() {
-  return IsPressed(BTN_LEFT) || IsPressed(BTN_SQUARE) || IsPressed(BTN_L);
+  bool l = IsPressed(BTN_LEFT);
+  bool t = IsPressed(BTN_L);
+  return l || t;
 }
+bool InputHandler::SquarePressed() { return IsPressed(BTN_SQUARE); }
 bool InputHandler::Exit() { return IsPressed(BTN_START); }
 bool InputHandler::TrianglePressed() { return IsPressed(BTN_TRIANGLE); }
 bool InputHandler::CirclePressed() { return IsPressed(BTN_CIRCLE); }
