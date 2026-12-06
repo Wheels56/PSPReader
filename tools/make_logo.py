@@ -17,7 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONT = os.path.join(ROOT, "fonts", "Inter-Bold.ttf")
 
 # Design space: everything below is in these units, scaled on output.
-DW, DH = 600, 340
+DW, DH = 600, 297
+CABINET_BOTTOM = 287  # the cupboard below the shelf is half its old height
 
 WOOD = (139, 90, 47)
 WOOD_DARK = (94, 59, 46)
@@ -53,10 +54,13 @@ def draw_shelf(d, s):
     def R(x0, y0, x1, y1):
         return [x0 * s, y0 * s, x1 * s, y1 * s]
 
-    # Cabinet back and the darker cupboard below the shelf.
-    d.rounded_rectangle(R(48, 244, 552, 330), radius=6 * s, fill=WOOD_DARK)
-    for y in (268, 292, 316):  # wood grain
-        d.line(R(64, y, 536, y), fill=shade(WOOD_DARK, 0.82), width=int(3 * s))
+    # Dark wood back panel behind the books, and the (short) cupboard below
+    # the shelf, drawn as one piece with horizontal grain.
+    d.rounded_rectangle(R(48, 40, 552, CABINET_BOTTOM), radius=6 * s,
+                        fill=WOOD_DARK)
+    grain = shade(WOOD_DARK, 0.82)
+    for y in (64, 100, 136, 172, 208, 266):
+        d.line(R(64, y, 536, y), fill=grain, width=int(3 * s))
 
     # Books.
     for color, x, w, top in BOOKS:
@@ -76,8 +80,13 @@ def draw_shelf(d, s):
 
     # Side posts, taller than the books.
     for x in (36, 548):
-        d.rounded_rectangle(R(x, 30, x + 16, 334), radius=6 * s, fill=WOOD)
-        d.rectangle(R(x + 3, 36, x + 6, 328), fill=WOOD_LIGHT)
+        d.rounded_rectangle(R(x, 30, x + 16, CABINET_BOTTOM + 4),
+                            radius=6 * s, fill=WOOD)
+        d.rectangle(R(x + 3, 36, x + 6, CABINET_BOTTOM - 2), fill=WOOD_LIGHT)
+
+    # Top of the bookcase: a plank like the shelf, overhanging the posts.
+    d.rounded_rectangle(R(28, 22, 572, 40), radius=5 * s, fill=WOOD)
+    d.rectangle(R(32, 24, 568, 27), fill=WOOD_LIGHT)
 
 
 def draw_wordmark(img, s, center_y=170, span=440, outline=7, gap=LEG_GAP):
