@@ -6,7 +6,10 @@ enum class Theme { NIGHT = 0, SEPIA = 1, LIGHT = 2, GRAY = 3 };
 static const int kThemeCount = 4;
 enum class MarginPreset { NARROW = 0, NORMAL = 1, WIDE = 2 };
 enum class SpacingPreset { TIGHT = 0, NORMAL = 1, LOOSE = 2 };
-enum class FontFamily { SERIF = 0, SANS = 1 };
+// CUSTOM: a family the user put in fonts/custom/ (see font_catalog.h); its
+// name is stored in AppSettings::customFont.
+enum class FontFamily { SERIF = 0, SANS = 1, CUSTOM = 2 };
+static const int kFontFamilyCount = 3;
 enum class ParagraphStyle { INDENT = 0, SPACED = 1 };
 
 struct ThemeColors {

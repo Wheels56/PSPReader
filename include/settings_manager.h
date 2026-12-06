@@ -19,6 +19,8 @@ struct AppSettings {
   ParagraphStyle paragraphStyle = ParagraphStyle::INDENT;
   bool showProgress = true; // footer: pages left, percent, progress bar
   bool hyphenate = true;    // hyphenate long words (book language patterns)
+  // Family name of the user font when fontFamily == CUSTOM (fonts/custom/).
+  char customFont[64] = {0};
   // New fields go at the end: older config.bin files load their prefix.
 };
 
@@ -242,8 +244,10 @@ private:
       settings.margin = MarginPreset::NORMAL;
     if ((int)settings.spacing < 0 || (int)settings.spacing > 2)
       settings.spacing = SpacingPreset::NORMAL;
-    if ((int)settings.fontFamily < 0 || (int)settings.fontFamily > 1)
+    if ((int)settings.fontFamily < 0 ||
+        (int)settings.fontFamily >= kFontFamilyCount)
       settings.fontFamily = FontFamily::SERIF;
+    settings.customFont[sizeof(settings.customFont) - 1] = 0;
     if ((int)settings.paragraphStyle < 0 || (int)settings.paragraphStyle > 1)
       settings.paragraphStyle = ParagraphStyle::INDENT;
   }

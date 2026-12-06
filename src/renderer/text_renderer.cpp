@@ -5,8 +5,8 @@
 
 namespace {
 
-// Font files per family and face. Missing bold/italic files fall back
-// to the regular file with SDL_ttf's synthetic styling.
+// Bundled font files per family and face. Missing bold/italic files fall
+// back to the regular file with SDL_ttf's synthetic styling.
 const char *kFamilyFiles[2][kFaceCount] = {
     // FontFamily::SERIF
     {"fonts/PTSerif-Regular.ttf", "fonts/PTSerif-Bold.ttf",
@@ -27,6 +27,10 @@ int SyntheticStyle(int face) {
 }
 
 // Helper to check for CJK/Wide characters
+TTF_Font *OpenFile(const std::string &path, int size) {
+  return path.empty() ? nullptr : TTF_OpenFont(path.c_str(), size);
+}
+
 bool HasWideChars(const char *text) {
   if (!text)
     return false;
@@ -45,6 +49,9 @@ bool HasWideChars(const char *text) {
 TextRenderer::TextRenderer()
     : renderer(nullptr), fontScale(1.0f), currentMode(FontMode::SMART),
       family(FontFamily::SERIF) {
+  for (int fam = 0; fam < 2; fam++)
+    for (int f = 0; f < kFaceCount; f++)
+      familyFiles[fam][f] = kFamilyFiles[fam][f];
   memset(primary, 0, sizeof(primary));
   memset(fallback, 0, sizeof(fallback));
   memset(primaryTried, 0, sizeof(primaryTried));
@@ -119,6 +126,22 @@ void TextRenderer::SetFontFamily(FontFamily fam) {
   ClearMetricsCache();
 }
 
+void TextRenderer::SetCustomFamily(const std::string files[kFaceCount]) {
+  bool changed = false;
+  for (int f = 0; f < kFaceCount; f++) {
+    std::string &slot = familyFiles[(int)FontFamily::CUSTOM][f];
+    if (slot != files[f]) {
+      slot = files[f];
+      changed = true;
+    }
+  }
+  if (changed && family == FontFamily::CUSTOM) {
+    CloseFonts();
+    ClearCache();
+    ClearMetricsCache();
+  }
+}
+
 int TextRenderer::PixelSize(TextStyle style) const {
   static const int kBase[kStyleCount] = {18, 26, 22, 19, 34, 14};
   int base = kBase[(int)style];
@@ -155,19 +178,22 @@ TTF_Font *TextRenderer::GetPrimary(TextStyle style, int face) {
   // UI text always uses the sans family.
   int fam = (style == TextStyle::SMALL) ? (int)FontFamily::SANS : (int)family;
 
-  TTF_Font *font = TTF_OpenFont(kFamilyFiles[fam][face], size);
+  TTF_Font *font = OpenFile(familyFiles[fam][face], size);
   if (!font && face != FACE_REGULAR) {
     // No dedicated file for this face: synthesize from the regular one.
-    font = TTF_OpenFont(kFamilyFiles[fam][FACE_REGULAR], size);
+    font = OpenFile(familyFiles[fam][FACE_REGULAR], size);
     if (font)
       TTF_SetFontStyle(font, SyntheticStyle(face));
   }
   if (!font && fam != (int)FontFamily::SANS) {
-    // Family missing entirely: fall back to the bundled sans.
-    font = TTF_OpenFont(kFamilyFiles[(int)FontFamily::SANS][face], size);
+    // Family missing or unreadable (e.g. a broken custom font): fall back
+    // to the bundled sans.
+    DebugLogger::Log("Font family %d face %d unavailable, using Inter", fam,
+                     face);
+    font = OpenFile(familyFiles[(int)FontFamily::SANS][face], size);
     if (!font) {
-      font = TTF_OpenFont(kFamilyFiles[(int)FontFamily::SANS][FACE_REGULAR],
-                          size);
+      font = OpenFile(familyFiles[(int)FontFamily::SANS][FACE_REGULAR],
+                      size);
       if (font)
         TTF_SetFontStyle(font, SyntheticStyle(face));
     }

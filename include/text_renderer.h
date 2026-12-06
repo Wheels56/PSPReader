@@ -45,9 +45,14 @@ public:
   // Sets the scale for body text styles. SMALL (UI chrome) never scales.
   bool LoadFont(float scale);
 
-  // Reading font family: FontFamily::SERIF or FontFamily::SANS.
+  // Reading font family: SERIF (PT Serif), SANS (Inter) or CUSTOM, whose
+  // files are set with SetCustomFamily(). UI text always uses Inter.
   void SetFontFamily(FontFamily family);
   FontFamily GetFontFamily() const { return family; }
+
+  // Font file per face (regular, bold, italic, bold italic) for
+  // FontFamily::CUSTOM. Empty entries are synthesized from the regular face.
+  void SetCustomFamily(const std::string files[kFaceCount]);
 
   void SetFontMode(FontMode mode);
 
@@ -91,6 +96,7 @@ private:
   float fontScale;
   FontMode currentMode;
   FontFamily family;
+  std::string familyFiles[kFontFamilyCount][kFaceCount];
 
   // Lazily opened fonts, indexed [style][face].
   TTF_Font *primary[kStyleCount][kFaceCount];
