@@ -6,11 +6,9 @@ Turn a Sony PSP into a dedicated EPUB reader. *(Formerly PSP-BookReader.)*
 
 PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware, with cover art, persistent progress, theme controls, TATE rotation, and careful optimization for the PSP's memory and battery limits.
 
-![PSPReader Library View](thumbnail.png)
-
 ## Features
 
-### Reading like Apple Books / Kindle (new in 2.0)
+### Reading like Apple Books / Kindle
 
 -   **Remembers your place in every book**: Each book keeps its own position (`progress.dat`), saved a couple of seconds after you stop turning pages and whenever you leave the book. Reopening a book drops you back on the same page with a "Resumed where you left off" toast. Changing the font, text size, margins or rotation keeps you on the same word.
 -   **Completion percentage everywhere**:
