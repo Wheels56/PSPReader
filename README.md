@@ -8,14 +8,32 @@ PSP-BookReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP har
 
 ## Features
 
--   **Interface**: Library view with cover art support and system status overlays.
--   **Orientation**: Supporting vertical (TATE) mode for a 9:16 reading aspect ratio.
--   **Typography**: TrueType font rendering with character cache.
--   **Navigation**: Chapter-based navigation and persistent page tracking.
+### Reading like Apple Books / Kindle (new in 2.0)
+
+-   **Remembers your place in every book**: Each book keeps its own position (`progress.dat`), saved a couple of seconds after you stop turning pages and whenever you leave the book. Reopening a book drops you back on the same page with a "Resumed where you left off" toast. Changing the font, text size, margins or rotation keeps you on the same word.
+-   **Completion percentage everywhere**:
+    -   The reader footer shows how many pages are left in the chapter, the book percentage and a thin progress bar.
+    -   Each cover in the library has a progress bar, and the selected book shows "37% read", "New" or "Finished".
+    -   The library is sorted by most recently read.
+-   **Bookmarks**: Square toggles a bookmark on the current page, shown as a ribbon in the corner. Bookmarks are listed with their percentage and a text snippet.
+-   **Contents & Bookmarks panel**: Triangle opens a two-tab panel. The chapter list shows where each chapter starts as a percentage and marks the current chapter. EPUB 3 `nav.xhtml` tables of contents are supported in addition to NCX.
+-   **Rich text styles**:
+    -   **Bold**, *italic*, ***bold italic***, underline and ~~strikethrough~~ come from `<b>`/`<strong>`, `<i>`/`<em>`/`<cite>`, `<u>`/`<ins>`, `<s>`/`<del>`, inline `style="font-weight/font-style/text-decoration"`, and common class names.
+    -   True font faces are used where available (no fake slanting).
+-   **Book-quality typography**:
+    -   Two typefaces: PT Serif, the default for body text, and Inter (sans).
+    -   Justified text with first-line paragraph indents, or spaced paragraphs.
+    -   Hyphenation (Liang/TeX patterns) for English, German, French, Spanish, Italian, Portuguese and Russian, chosen from the book's language.
+    -   Headings with proper spacing, centered text, indented block quotes, bulleted and numbered lists, and scene breaks for `<hr>`.
+    -   HTML entities are decoded, curly quotes, punctuation and styled words stay glued together, and soft hyphens and zero-width spaces are handled.
+-   **Four themes**: Sepia (default), Light, Gray and Night, each with tuned text, secondary and accent colors.
+
+### Platform
+
+-   **Interface**: Library view with cover art and an optional clock and battery header.
+-   **Orientation**: Vertical (TATE) mode for a 9:16 reading aspect ratio.
 -   **Library Management**: Metadata extraction and persistent caching for library indexing.
--   **Resource Efficiency**: LRU texture caching and incremental background layout.
--   **Customization**: User-selectable themes (Night, Sepia, Light), font scale, and margin adjustments.
--   **System Integration**: Real-time clock and battery percentage monitoring.
+-   **Resource Efficiency**: LRU texture caching, lazily loaded font faces and incremental background layout.
 -   **Wide Character Support**: Conditional font switching for CJK (Chinese, Japanese, Korean) and Latin/Cyrillic scripts.
 -   **Power Management**: Dynamic frequency scaling and inactivity-based frame throttling.
 
@@ -28,24 +46,48 @@ PSP-BookReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP har
 
 ## Quick Start
 
-1.  Download the latest packaged release from the [GitHub Releases page](https://github.com/sabraman/psp-book-reader/releases/latest), or build it yourself with the PSP toolchain.
-2.  Copy the app folder containing `EBOOT.PBP` to `PSP/GAME/` on your Memory Stick.
-3.  Keep the bundled `fonts/` assets alongside the app files.
-4.  Place your `.epub` files where the app can index them.
-5.  Launch the app from the PSP Game menu.
+1.  Download the latest packaged release from the [GitHub Releases page](https://github.com/Wheels56/psp-book-reader/releases/latest), or build it yourself with the PSP toolchain.
+2.  Copy the `PSP-BookReader` folder (containing `EBOOT.PBP`, `fonts/` and `hyph/`) to `PSP/GAME/` on your Memory Stick.
+3.  Put your `.epub` files in `PSP/GAME/PSP-BookReader/books/`.
+4.  Launch the app from the PSP Game menu.
+
+Upgrading from 1.x: your settings and last position are migrated automatically.
 
 ## Controls
 
+### Library
+
 | Button | Action |
 | :--- | :--- |
-| **Cross (X)** | Select Book / Open Menu Item |
-| **Circle (O)** | Rotate Screen (TATE Mode) |
-| **Triangle** | Open/Close Chapter Menu |
-| **Start** | Return to Library (from Reader) / Exit App (from Library) |
-| **Select** | Open Settings Menu |
-| **L / R Triggers** | Fast Scroll (Library) / Page Turn (Reader) |
-| **D-Pad Up/Down** | Navigate Menu / Font Size Adjustment |
-| **D-Pad Left/Right** | Navigate Library / Adjust Settings |
+| **D-Pad Left/Right** | Choose a book |
+| **L / R** | Jump a page of books |
+| **Cross (X)** | Open the book (resumes where you left off) |
+| **Select** | Settings |
+| **Start** | Exit |
+
+### Reader
+
+| Button | Action |
+| :--- | :--- |
+| **Right / R** | Next page |
+| **Left / L** | Previous page |
+| **Up / Down** | Larger / smaller text |
+| **Square** | Add or remove a bookmark on this page |
+| **Triangle** | Contents & Bookmarks (Left/Right switches tab, X goes there, Square deletes a bookmark) |
+| **Circle (O)** | Rotate screen (TATE mode) |
+| **Select** | Settings: theme, font, text size, margins, line spacing, justify, hyphenation, paragraph style, progress footer, clock & battery |
+| **Start** | Back to the library (progress is saved) |
+
+## Saved Files
+
+All files live next to `EBOOT.PBP`, except `library.cache`, which is in `books/`:
+
+| File | Contents |
+| :--- | :--- |
+| `config.bin` | Settings (versioned; older files are read and upgraded) |
+| `progress.dat` | One line per book: path, chapter, word, percent, last-opened order (plain text) |
+| `bookmarks.dat` | One line per bookmark: path, chapter, word, percent, snippet (plain text) |
+| `library.cache` | Cached book metadata |
 
 ## Build Instructions
 
@@ -63,9 +105,24 @@ The project requires the following libraries in the PSP toolchain:
 
 1.  Configure the **PSPdev** toolchain.
 2.  Install dependencies via the toolchain package manager (e.g., `psp-pacman`).
-3.  Execute `make` in the repository root.
+3.  Execute `make` in the repository root (on Windows: `wsl -- bash build.sh`).
 
-The resulting `EBOOT.PBP` will be located in the root directory.
+The resulting `EBOOT.PBP` will be located in the root directory. Ship it together with the `fonts/` and `hyph/` folders.
+
+### Tests
+
+`make host-test` (or `tests/run_host_test.sh`) builds the HTML extractor, layout helpers and hyphenator for the host with AddressSanitizer/UBSan. It then runs the unit tests and a 20,000-iteration fuzz pass. No PSP SDK is needed.
+
+## Fonts & Licenses
+
+| Asset | License |
+| :--- | :--- |
+| `fonts/PTSerif-*.ttf` (ParaType) | SIL Open Font License 1.1, see `fonts/PTSerif-OFL.txt` |
+| `fonts/Inter-*.ttf` (Rasmus Andersson) | SIL Open Font License 1.1, see `fonts/Inter-OFL.txt` |
+| `fonts/DroidSansFallback.ttf` | Apache License 2.0 |
+| `hyph/*.pat` (from hyph-utf8 / TeX hyphenation patterns) | Per-language licenses, reproduced in `hyph/LICENSES.txt` |
+
+If a style face is missing, the renderer falls back to synthetic bold or italic, so a minimal install with only `Inter-Regular.ttf` still works.
 
 ## Technical Implementation Details ("Development Hacks")
 
@@ -93,12 +150,13 @@ On the PSP-1000, 32MB of RAM is extremely restrictive.
 
 ### 5. Disk I/O & Serialization Hacks
 -   **RWops Buffering**: Data is decompressed via `miniz` directly to memory and fed to SDL via `SDL_RWFromMem`. This bypasses the slow Memory Stick I/O for all image decoding.
--   **Zero-Overhead Serialization**: App settings and reading progress are stored as a raw binary dump of the struct (`config.bin`). This is significantly faster than JSON/XML parsing on handheld hardware.
+-   **Lightweight Persistence**: Settings are a raw struct dump (`config.bin`) behind a magic and size header, so new fields can be appended without breaking older files. Per-book progress and bookmarks are small tab-separated text files, written at most once per reading pause rather than on every page turn, to spare the Memory Stick.
 -   **Metadata Caching**: A `library.cache` file stores book info, avoiding expensive ZIP/XML parsing on every launch.
 
 ### 6. Optimized Font Pipeline
 -   **Dual-Tier Caching**: Uses a combined hardware texture cache and a theoretical metrics cache (FNV-1a hashed) to make layout an O(N) arithmetic task.
--   **Zero-Check Font Switching**: Detects book language from OPF metadata and locks the renderer to a specific font (Droid Sans Fallback vs Inter) to avoid per-character Unicode checks during the render loop.
+-   **Zero-Check Font Switching**: Detects book language from OPF metadata and locks the renderer to a specific font (Droid Sans Fallback vs PT Serif/Inter) to avoid per-character Unicode checks during the render loop.
+-   **Lazy Style Faces**: Each size/face pair (regular, bold, italic, bold italic) is opened only when first drawn. Layout measures and draws word by word, so styles can change mid-line.
 
 ### 7. TATE Coordinate Engine
 -   **Input Remapping**: While `SDL_RenderCopyEx` handles the visual 90-degree rotation, the input handler uses a specialized remap matrix for the D-Pad and Analog axes to keep navigation intuitive.
@@ -108,6 +166,10 @@ On the PSP-1000, 32MB of RAM is extremely restrictive.
 
 Technical contributions are welcome via Pull Requests.
 
+## Credits
+
+Forked from [sabraman/psp-book-reader](https://github.com/sabraman/psp-book-reader).
+
 ## License
 
-This project is open source.
+This project is open source. Bundled fonts and hyphenation patterns keep their own licenses (see above).

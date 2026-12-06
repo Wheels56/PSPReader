@@ -6,8 +6,9 @@
 // compiled on a host, but this header can. processLayout owns the run
 // scan and applies the side effects; this decides and writes the slot.
 //
-// SlotT is the LineInfo shape from main.cpp (text[], style,
-// startWordIdx, cacheKey, isBlank); the host tests mirror it.
+// SlotT is the LineInfo shape from main.cpp (style, startWordIdx,
+// endWordIdx, isBlank); the host tests mirror it. Lines do not store
+// their text: the renderer draws words [startWordIdx, endWordIdx).
 
 #include "text_renderer.h"
 
@@ -41,10 +42,9 @@ NewlineRunResult LayoutNewlineRun(int runStart, int newlines,
   if (newlines < 2 || prevBlank || totalLines >= maxLines)
     return r; // a single '\n' is just a line terminator; blanks never stack
 
-  slots[totalLines].text[0] = '\0';
   slots[totalLines].style = TextStyle::NORMAL;
   slots[totalLines].startWordIdx = runStart;
-  slots[totalLines].cacheKey = 0; // blank lines are never rendered
+  slots[totalLines].endWordIdx = runStart; // no words: never rendered
   slots[totalLines].isBlank = true;
 
   r.emitted = true;

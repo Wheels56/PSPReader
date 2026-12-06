@@ -1,5 +1,6 @@
 #include "library_manager.h"
 #include "debug_logger.h"
+#include "settings_manager.h"
 #include <SDL2/SDL_image.h>
 #include <algorithm>
 #include <cstring>
@@ -116,6 +117,21 @@ bool LibraryManager::ScanDirectory(const std::string &path) {
   }
 
   return !books.empty();
+}
+
+void LibraryManager::ApplyProgress() {
+  for (auto &book : books) {
+    const BookRecord *r = SettingsManager::Get().FindRecord(book.filename);
+    book.hasProgress = r && r->lastOpened > 0;
+    book.percent = r ? r->percent : 0.0f;
+    book.lastOpened = r ? r->lastOpened : 0;
+  }
+  std::stable_sort(books.begin(), books.end(),
+                   [](const BookEntry &a, const BookEntry &b) {
+                     if (a.lastOpened != b.lastOpened)
+                       return a.lastOpened > b.lastOpened;
+                     return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
+                   });
 }
 
 void LibraryManager::LoadThumbnail(SDL_Renderer *renderer, int index) {

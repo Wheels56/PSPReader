@@ -16,3 +16,6 @@ debug.log
 books/
 thumbs/
 *.bin
+
+# Packaged releases
+dist/

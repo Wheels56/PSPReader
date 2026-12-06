@@ -12,8 +12,13 @@ struct BookEntry {
   std::string author;
   SDL_Texture *thumbnail;
   int thumbW, thumbH;
+  bool hasProgress;     // opened before (has a saved position)
+  float percent;        // whole-book completion, 0..100
+  uint32_t lastOpened;  // recency for "continue reading" ordering
 
-  BookEntry() : thumbnail(nullptr), thumbW(0), thumbH(0) {}
+  BookEntry()
+      : thumbnail(nullptr), thumbW(0), thumbH(0), hasProgress(false),
+        percent(0.0f), lastOpened(0) {}
 };
 
 class LibraryManager {
@@ -23,6 +28,10 @@ public:
 
   bool ScanDirectory(const std::string &path);
   void Clear();
+
+  // Pulls reading progress from SettingsManager and orders the shelf:
+  // most recently read first, then unread books by title.
+  void ApplyProgress();
 
   void LoadThumbnail(SDL_Renderer *renderer, int index);
   void UnloadThumbnail(int index);

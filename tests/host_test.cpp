@@ -16,10 +16,13 @@
 //   6. the layout-side blank-line rules (shared blank_line_layout.h)
 //   7. diagnostics logs for malformed markup
 //   8. memory-safety edges (also covered by the --fuzz pass)
+//   9-11. inline formatting flags, entities, lists/scene breaks
+//   12. hyphenation (Liang patterns from hyph/)
 
 #include "html_text_extractor.h"
 #include "debug_logger.h"
 #include "blank_line_layout.h"
+#include "hyphenator.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -153,6 +156,36 @@ static void expectWordStyle(const char *name, const char *html,
   }
 }
 
+// Flags of the first word equal to `word` (0xFFFF when missing).
+static unsigned flagsOf(const char *html, const char *word) {
+  HtmlTextExtractor ex;
+  static char *words[2048];
+  static TextStyle styles[2048];
+  static int lens[2048];
+  static uint16_t fl[2048];
+  static char buf[262144];
+  int n = ex.ExtractWords(html, words, styles, lens, 2048, buf,
+                          (int)sizeof(buf), fl);
+  for (int i = 0; i < n; i++)
+    if (std::string(words[i], lens[i]) == word)
+      return fl[i];
+  return 0xFFFF;
+}
+
+static void expectFlags(const char *name, const char *html, const char *word,
+                        unsigned mustHave, unsigned mustNotHave) {
+  unsigned f = flagsOf(html, word);
+  bool ok = f != 0xFFFF && (f & mustHave) == mustHave && (f & mustNotHave) == 0;
+  if (ok) {
+    passes++;
+    printf("PASS %s\n", name);
+  } else {
+    failures++;
+    printf("FAIL %s: word '%s' flags 0x%X (need 0x%X, forbid 0x%X)\n", name,
+           word, f, mustHave, mustNotHave);
+  }
+}
+
 // Fixed-seed tag-soup fuzz: shakes out memory-safety bugs in the
 // hand-rolled scanner (meaningful under the ASan+UBSan build).
 static void fuzz(int iters) {
@@ -189,10 +222,9 @@ static void fuzz(int iters) {
 // Host-side mirror of main.cpp's LineInfo shape, for driving the shared
 // blank-line logic in src/core/blank_line_layout.h.
 struct TestLine {
-  char text[256];
   TextStyle style;
   int startWordIdx;
-  unsigned long long cacheKey;
+  int endWordIdx;
   bool isBlank;
 };
 
@@ -204,11 +236,10 @@ static void layoutTests() {
     TestLine slots[4] = {};
     auto r = LayoutNewlineRun(7, 2, 0, 4, 10, false, -1, 9, slots);
     check("run of 2 emits one blank", r.emitted && r.newTotalLines == 1);
-    check("blank slot has empty text and isBlank set",
-          slots[0].text[0] == '\0' && slots[0].isBlank);
-    check("blank slot style/start/cache contract",
-          slots[0].style == TextStyle::NORMAL && slots[0].startWordIdx == 7 &&
-              slots[0].cacheKey == 0);
+    check("blank slot is empty and isBlank set",
+          slots[0].endWordIdx == slots[0].startWordIdx && slots[0].isBlank);
+    check("blank slot style/start contract",
+          slots[0].style == TextStyle::NORMAL && slots[0].startWordIdx == 7);
     check("no anchor before a full page",
           !r.pushAnchor && r.emittedSlotIndex == 0 && !r.focusTarget);
   }
@@ -302,8 +333,8 @@ int main(int argc, char **argv) {
          "<script src=\"x.js\"/><p>visible</p>", "visible|\\n");
   expect("quote-aware '>' inside attribute",
          "<a title=\"a > b\" href=\"x\">link</a>", "link");
-  expect("li breaks lines", "<ul><li>one</li><li>two</li></ul>",
-         "one|\\n|two|\\n");
+  expect("li breaks lines (with bullets)", "<ul><li>one</li><li>two</li></ul>",
+         "\xE2\x80\xA2|one|\\n|\xE2\x80\xA2|two|\\n");
 
   // --- 2. Lenient recovery for malformed markup ---
   expect("unterminated quote recovers tail",
@@ -416,6 +447,124 @@ int main(int argc, char **argv) {
          "One|\\n|First|para.|\\n|Second|\\n|End.|\\n");
   expect("CJK char is standalone word", "ab\xE4\xB8\xAD" "cd",
          "ab|\xE4\xB8\xAD|cd");
+
+  // --- 9. Inline formatting flags ---
+  expectFlags("italic word", "<p>a <i>b</i> c</p>", "b", WF_ITALIC, WF_BOLD);
+  expectFlags("plain word stays plain", "<p>a <i>b</i> c</p>", "c", 0,
+              WF_ITALIC | WF_NOSPACE);
+  expectFlags("first word of paragraph", "<p>a <i>b</i> c</p>", "a", WF_PARA,
+              WF_ITALIC);
+  expectFlags("em/strong", "<em>x</em> <strong>y</strong>", "y", WF_BOLD,
+              WF_ITALIC);
+  expectFlags("bold italic nesting", "<b><i>x</i></b>", "x",
+              WF_BOLD | WF_ITALIC, 0);
+  expectFlags("underline", "<u>x</u>", "x", WF_UNDERLINE, 0);
+  expectFlags("strike", "<del>x</del>", "x", WF_STRIKE, 0);
+  expectFlags("span style italic",
+              "<span style=\"font-style: italic\">x</span>", "x", WF_ITALIC,
+              0);
+  expectFlags("span style bold 700",
+              "<span style=\"font-weight:700\">x</span>", "x", WF_BOLD, 0);
+  expectFlags("class hint bold", "<span class=\"bold\">x</span>", "x", WF_BOLD,
+              0);
+  expectFlags("centered paragraph", "<p class=\"center\">x</p>", "x",
+              WF_CENTER, 0);
+  expectFlags("center ends with block", "<p class=\"center\">x</p><p>y</p>",
+              "y", 0, WF_CENTER);
+  expectFlags("blockquote indent", "<blockquote><p>x</p></blockquote>", "x",
+              WF_QUOTE, 0);
+  expect("style split keeps fragments", "<i>word</i>, next", "word|,|next");
+  expectFlags("punctuation glued after italic", "<i>word</i>, next", ",",
+              WF_NOSPACE | WF_NOBREAK, WF_ITALIC);
+  expectFlags("next word after glued punctuation is spaced",
+              "<i>word</i>, next", "next", 0, WF_NOSPACE);
+  expectFlags("nested unwinding", "<i>a<b>b</b>c</i>d", "c",
+              WF_ITALIC | WF_NOSPACE, WF_BOLD);
+  expectFlags("nested unwinding inner", "<i>a<b>b</b>c</i>d", "b",
+              WF_ITALIC | WF_BOLD | WF_NOSPACE, 0);
+  expectFlags("unstyled span does not split", "<span>ab</span>cd x", "abcd",
+              0, WF_NOSPACE);
+  expectFlags("CJK next char: no space, breakable",
+              "\xE4\xB8\xAD\xE6\x96\x87", "\xE6\x96\x87", WF_NOSPACE,
+              WF_NOBREAK);
+
+  // --- 10. Entities and special characters ---
+  expect("amp entity", "a&amp;b", "a&b");
+  expect("numeric entity", "don&#8217;t", "don\xE2\x80\x99t");
+  expect("hex entity", "&#x2014;", "\xE2\x80\x94");
+  expect("named accent", "caf&eacute;", "caf\xC3\xA9");
+  expect("mdash", "a&mdash;b", "a\xE2\x80\x94" "b");
+  expect("unknown entity left alone", "&bogus; AT&T", "&bogus;|AT&T");
+  expect("soft hyphen dropped", "ex&shy;ample ex\xC2\xAD" "ample",
+         "example|example");
+  expect("curly quote stays in word", "don\xE2\x80\x99t stop",
+         "don\xE2\x80\x99t|stop");
+  expect("BOM dropped", "\xEF\xBB\xBFHello", "Hello");
+  expect("nbsp keeps words together", "Mr.&nbsp;Smith", "Mr.\xC2\xA0Smith");
+  expect("ensp is a space", "a&ensp;b", "a|b");
+
+  // --- 11. Lists and scene breaks ---
+  expect("ordered list numbers", "<ol><li>a</li><li>b</li></ol>",
+         "1.|a|\\n|2.|b|\\n");
+  expect("ordered list start attr", "<ol start=\"5\"><li>a</li></ol>",
+         "5.|a|\\n");
+  expect("hr scene break", "<p>a</p><hr/><p>b</p>",
+         "a|\\n|\xE2\x80\xA2|\xE2\x80\xA2|\xE2\x80\xA2|\\n|b|\\n");
+  expectFlags("hr centered", "<p>a</p><hr/><p>b</p>", "\xE2\x80\xA2",
+              WF_CENTER, 0);
+
+  // --- 12. Hyphenation ---
+  {
+    Hyphenator hy;
+    check("en patterns load", hy.LoadForLanguage("en-US", "hyph"));
+    check("language code normalised", strcmp(hy.Language(), "en") == 0);
+    auto split = [&](const char *w) {
+      int br[16];
+      int n = hy.Find(w, (int)strlen(w), br, 16);
+      std::string out;
+      int prev = 0;
+      for (int i = 0; i < n; i++) {
+        out += std::string(w + prev, br[i] - prev) + "-";
+        prev = br[i];
+      }
+      out += w + prev;
+      return out;
+    };
+    auto expectSplit = [&](const char *w, const char *want) {
+      std::string got = split(w);
+      bool ok = got == want;
+      if (ok) {
+        passes++;
+        printf("PASS hyphenate %s -> %s\n", w, got.c_str());
+      } else {
+        failures++;
+        printf("FAIL hyphenate %s -> %s (want %s)\n", w, got.c_str(), want);
+      }
+    };
+    expectSplit("hyphenation", "hy-phen-ation");
+    expectSplit("Wonderful", "Won-der-ful");
+    expectSplit("\xE2\x80\x9C" "concatenation,\xE2\x80\x9D",
+                "\xE2\x80\x9C" "con-cate-na-tion,\xE2\x80\x9D");
+    expectSplit("don\xE2\x80\x99t", "don\xE2\x80\x99t");
+    expectSplit("the", "the");
+    expectSplit("R2D2s", "R2D2s");
+    check("missing language has no patterns",
+          !Hyphenator().LoadForLanguage("xx", "hyph"));
+    check("unloaded finds nothing", Hyphenator().Find("hyphenation", 11,
+                                                        nullptr, 0) == 0);
+    Hyphenator ru;
+    check("ru patterns load", ru.LoadForLanguage("ru", "hyph"));
+    int br[16];
+    // "программирование" (programming)
+    const char *w = "\xD0\xBF\xD1\x80\xD0\xBE\xD0\xB3\xD1\x80\xD0\xB0\xD0\xBC"
+                    "\xD0\xBC\xD0\xB8\xD1\x80\xD0\xBE\xD0\xB2\xD0\xB0\xD0\xBD"
+                    "\xD0\xB8\xD0\xB5";
+    int n = ru.Find(w, (int)strlen(w), br, 16);
+    bool aligned = n > 0;
+    for (int i = 0; i < n; i++)
+      aligned = aligned && ((unsigned char)w[br[i]] & 0xC0) != 0x80;
+    check("cyrillic breaks found on character boundaries", aligned);
+  }
 
   printf("\n%d passed, %d failed\n", passes, failures);
 

@@ -3,8 +3,53 @@
 #include <cstdio>
 #include <cstring>
 
+namespace {
+
+// Font files per family and face. Missing bold/italic files fall back
+// to the regular file with SDL_ttf's synthetic styling.
+const char *kFamilyFiles[2][kFaceCount] = {
+    // FontFamily::SERIF
+    {"fonts/PTSerif-Regular.ttf", "fonts/PTSerif-Bold.ttf",
+     "fonts/PTSerif-Italic.ttf", "fonts/PTSerif-BoldItalic.ttf"},
+    // FontFamily::SANS
+    {"fonts/Inter-Regular.ttf", "fonts/Inter-Bold.ttf",
+     "fonts/Inter-Italic.ttf", "fonts/Inter-BoldItalic.ttf"},
+};
+const char *kFallbackFile = "fonts/DroidSansFallback.ttf";
+
+int SyntheticStyle(int face) {
+  int s = TTF_STYLE_NORMAL;
+  if (face & FACE_BOLD)
+    s |= TTF_STYLE_BOLD;
+  if (face & FACE_ITALIC)
+    s |= TTF_STYLE_ITALIC;
+  return s;
+}
+
+// Helper to check for CJK/Wide characters
+bool HasWideChars(const char *text) {
+  if (!text)
+    return false;
+  // Quick heuristic: a 3-byte UTF-8 lead byte at or above U+3000 (0xE3)
+  // means CJK. Lower 3-byte ranges (punctuation like curly quotes and
+  // dashes) are covered by the primary fonts.
+  for (const unsigned char *u = (const unsigned char *)text; *u; u++) {
+    if (*u >= 0xE3 && *u <= 0xEF)
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
 TextRenderer::TextRenderer()
-    : renderer(nullptr), fontScale(1.0f), currentMode(FontMode::SMART) {}
+    : renderer(nullptr), fontScale(1.0f), currentMode(FontMode::SMART),
+      family(FontFamily::SERIF) {
+  memset(primary, 0, sizeof(primary));
+  memset(fallback, 0, sizeof(fallback));
+  memset(primaryTried, 0, sizeof(primaryTried));
+  memset(fallbackTried, 0, sizeof(fallbackTried));
+}
 
 TextRenderer::~TextRenderer() { Shutdown(); }
 
@@ -17,48 +62,27 @@ bool TextRenderer::Initialize(SDL_Renderer *sdlRenderer) {
   return true;
 }
 
-// Helper to check for CJK/Wide characters
-static bool HasWideChars(const char *text) {
-  if (!text)
-    return false;
-  // Simple check: if any byte is > 127, it's non-ASCII.
-  // Generally, CJK are 3-byte UTF-8 sequences starting with 0xE...
-  // Cyrillic is 2-byte starting with 0xD...
-  // Inter covers standard Latin + Cyrillic. Droid covers CJK.
-  // We want to fallback MAINLY for CJK.
-  // Unicode blocks:
-  // CJK Unified Ideographs: 4E00-9FFF (E4 B8 80 - E9 BF BF)
-  // Kana/Hangul etc also high up.
-  // Quick heuristic: If we find a 3-byte sequence (0xE0-0xEF), assume CJK
-  // and use fallback.
-  size_t len = strlen(text);
-  for (size_t i = 0; i < len; i++) {
-    unsigned char c = (unsigned char)text[i];
-    if (c >= 0xE0 && c <= 0xEF) {
-      return true;
-    }
-  }
-  return false;
-}
-
 void TextRenderer::Shutdown() {
   CleanupCache();
   ClearMetricsCache();
   CloseFonts();
-  TTF_Quit();
+  if (TTF_WasInit())
+    TTF_Quit();
 }
 
 void TextRenderer::CloseFonts() {
-  for (auto &pair : fonts) {
-    if (pair.second)
-      TTF_CloseFont(pair.second);
+  for (int s = 0; s < kStyleCount; s++) {
+    for (int f = 0; f < kFaceCount; f++) {
+      if (primary[s][f])
+        TTF_CloseFont(primary[s][f]);
+      if (fallback[s][f])
+        TTF_CloseFont(fallback[s][f]);
+      primary[s][f] = nullptr;
+      fallback[s][f] = nullptr;
+      primaryTried[s][f] = false;
+      fallbackTried[s][f] = false;
+    }
   }
-  for (auto &pair : fallbackFonts) {
-    if (pair.second)
-      TTF_CloseFont(pair.second);
-  }
-  fonts.clear();
-  fallbackFonts.clear();
 }
 
 void TextRenderer::CleanupCache() {
@@ -86,6 +110,26 @@ void TextRenderer::SetFontMode(FontMode mode) {
   }
 }
 
+void TextRenderer::SetFontFamily(FontFamily fam) {
+  if (family == fam)
+    return;
+  family = fam;
+  CloseFonts();
+  ClearCache();
+  ClearMetricsCache();
+}
+
+int TextRenderer::PixelSize(TextStyle style) const {
+  static const int kBase[kStyleCount] = {18, 26, 22, 19, 34, 14};
+  int base = kBase[(int)style];
+  // UI chrome (headers, footers, menus) keeps a fixed size so it stays
+  // readable and on-screen at any reading size.
+  int size = (style == TextStyle::SMALL) ? base : (int)(base * fontScale);
+  if (size < 8)
+    size = 8;
+  return size;
+}
+
 bool TextRenderer::LoadFont(float scale) {
   if (fontScale == scale && IsValid())
     return true;
@@ -93,40 +137,90 @@ bool TextRenderer::LoadFont(float scale) {
   CloseFonts();
   ClearCache();
   ClearMetricsCache();
-
   fontScale = scale;
-  const char *primaryPath = "fonts/Inter-Regular.ttf";
-  const char *fallbackPath = "fonts/DroidSansFallback.ttf";
-
-  auto loadOne = [&](TextStyle style, int baseSize) {
-    int size = (int)(baseSize * fontScale);
-    if (size < 8)
-      size = 8;
-
-    fonts[style] = TTF_OpenFont(primaryPath, size);
-    if (!fonts[style]) {
-      DebugLogger::Log("Failed loading primary font %d: %s", (int)style,
-                       TTF_GetError());
-    }
-
-    fallbackFonts[style] = TTF_OpenFont(fallbackPath, size);
-  };
-
-  loadOne(TextStyle::NORMAL, 18);
-  loadOne(TextStyle::H1, 26);
-  loadOne(TextStyle::H2, 22);
-  loadOne(TextStyle::H3, 19);
-  loadOne(TextStyle::TITLE, 34);
-  loadOne(TextStyle::SMALL, 14);
-
-  return !fonts.empty();
+  return IsValid();
 }
 
-uint64_t TextRenderer::GetCacheKey(const char *text, TextStyle style) {
+bool TextRenderer::IsValid() {
+  return GetPrimary(TextStyle::NORMAL, FACE_REGULAR) != nullptr;
+}
+
+TTF_Font *TextRenderer::GetPrimary(TextStyle style, int face) {
+  int s = (int)style;
+  if (primaryTried[s][face])
+    return primary[s][face];
+  primaryTried[s][face] = true;
+
+  int size = PixelSize(style);
+  // UI text always uses the sans family.
+  int fam = (style == TextStyle::SMALL) ? (int)FontFamily::SANS : (int)family;
+
+  TTF_Font *font = TTF_OpenFont(kFamilyFiles[fam][face], size);
+  if (!font && face != FACE_REGULAR) {
+    // No dedicated file for this face: synthesize from the regular one.
+    font = TTF_OpenFont(kFamilyFiles[fam][FACE_REGULAR], size);
+    if (font)
+      TTF_SetFontStyle(font, SyntheticStyle(face));
+  }
+  if (!font && fam != (int)FontFamily::SANS) {
+    // Family missing entirely: fall back to the bundled sans.
+    font = TTF_OpenFont(kFamilyFiles[(int)FontFamily::SANS][face], size);
+    if (!font) {
+      font = TTF_OpenFont(kFamilyFiles[(int)FontFamily::SANS][FACE_REGULAR],
+                          size);
+      if (font)
+        TTF_SetFontStyle(font, SyntheticStyle(face));
+    }
+  }
+  if (!font) {
+    DebugLogger::Log("Failed loading font style %d face %d: %s", s, face,
+                     TTF_GetError());
+    return nullptr;
+  }
+  TTF_SetFontHinting(font, style == TextStyle::SMALL ? TTF_HINTING_NORMAL
+                                                     : TTF_HINTING_LIGHT);
+  primary[s][face] = font;
+  return font;
+}
+
+TTF_Font *TextRenderer::GetFallback(TextStyle style, int face) {
+  int s = (int)style;
+  if (fallbackTried[s][face])
+    return fallback[s][face];
+  fallbackTried[s][face] = true;
+  TTF_Font *font = TTF_OpenFont(kFallbackFile, PixelSize(style));
+  if (font && face != FACE_REGULAR)
+    TTF_SetFontStyle(font, SyntheticStyle(face));
+  fallback[s][face] = font;
+  return font;
+}
+
+TTF_Font *TextRenderer::PickFont(const char *text, TextStyle style,
+                                 int face) {
+  if (face < 0 || face >= kFaceCount)
+    face = FACE_REGULAR;
+  if (currentMode == FontMode::INTER_ONLY)
+    return GetPrimary(style, face);
+  if (currentMode == FontMode::FALLBACK_ONLY) {
+    TTF_Font *f = GetFallback(style, face);
+    return f ? f : GetPrimary(style, face);
+  }
+  if (HasWideChars(text)) {
+    TTF_Font *f = GetFallback(style, face);
+    if (f)
+      return f;
+  }
+  return GetPrimary(style, face);
+}
+
+uint64_t TextRenderer::GetCacheKey(const char *text, TextStyle style,
+                                   int face) {
   uint64_t hash = 14695981039346656037ULL;
   hash ^= (uint64_t)style;
   hash *= 1099511628211ULL;
   hash ^= (uint64_t)currentMode;
+  hash *= 1099511628211ULL;
+  hash ^= (uint64_t)(face + 16 * (int)family);
   hash *= 1099511628211ULL;
   const unsigned char *u = (const unsigned char *)text;
   while (*u) {
@@ -137,29 +231,15 @@ uint64_t TextRenderer::GetCacheKey(const char *text, TextStyle style) {
 }
 
 void TextRenderer::RenderText(const char *text, int x, int y, uint32_t color,
-                              TextStyle style, float angle) {
-  RenderTextWithKey(text, GetCacheKey(text, style), x, y, color, style, angle);
+                              TextStyle style, float angle, int face) {
+  RenderTextWithKey(text, GetCacheKey(text, style, face), x, y, color, style,
+                    angle, face);
 }
 
 void TextRenderer::RenderTextWithKey(const char *text, uint64_t key, int x,
                                      int y, uint32_t color, TextStyle style,
-                                     float angle) {
+                                     float angle, int face) {
   if (!renderer || !text || text[0] == '\0')
-    return;
-
-  TTF_Font *font = nullptr;
-  if (currentMode == FontMode::INTER_ONLY) {
-    font = fonts[style];
-  } else if (currentMode == FontMode::FALLBACK_ONLY) {
-    font = fallbackFonts[style] ? fallbackFonts[style] : fonts[style];
-  } else {
-    font = fonts[style];
-    if (HasWideChars(text) && fallbackFonts[style]) {
-      font = fallbackFonts[style];
-    }
-  }
-
-  if (!font)
     return;
 
   CachedTexture *cached = nullptr;
@@ -168,18 +248,22 @@ void TextRenderer::RenderTextWithKey(const char *text, uint64_t key, int x,
   if (it != cache.end()) {
     cached = &it->second;
     // Update LRU: move to back
-    lruList.erase(cached->lruIt);
-    lruList.push_back(key);
-    cached->lruIt = std::prev(lruList.end());
+    lruList.splice(lruList.end(), lruList, cached->lruIt);
   } else {
+    TTF_Font *font = PickFont(text, style, face);
+    if (!font)
+      return;
+
     // Evict if cache full
     if (cache.size() >= MAX_CACHE_SIZE && !lruList.empty()) {
       uint64_t oldKey = lruList.front();
       lruList.pop_front();
-      if (cache[oldKey].texture) {
-        SDL_DestroyTexture(cache[oldKey].texture);
+      auto old = cache.find(oldKey);
+      if (old != cache.end()) {
+        if (old->second.texture)
+          SDL_DestroyTexture(old->second.texture);
+        cache.erase(old);
       }
-      cache.erase(oldKey);
     }
 
     SDL_Color white = {255, 255, 255, 255};
@@ -238,36 +322,25 @@ void TextRenderer::RenderTextCenteredWithKey(const char *text, uint64_t key,
   }
 }
 
-int TextRenderer::MeasureTextWidth(const char *text, TextStyle style) {
-  return MeasureTextWidthWithKey(text, GetCacheKey(text, style), style);
+int TextRenderer::MeasureTextWidth(const char *text, TextStyle style,
+                                   int face) {
+  return MeasureTextWidthWithKey(text, GetCacheKey(text, style, face), style,
+                                 face);
 }
 
 int TextRenderer::MeasureTextWidthWithKey(const char *text, uint64_t key,
-                                          TextStyle style) {
+                                          TextStyle style, int face) {
   if (!text || text[0] == '\0')
     return 0;
 
   auto it = metricsCache.find(key);
   if (it != metricsCache.end()) {
-    // Update metrics LRU: move to back
-    metricsLruList.erase(it->second.lruIt);
-    metricsLruList.push_back(key);
-    it->second.lruIt = std::prev(metricsLruList.end());
+    metricsLruList.splice(metricsLruList.end(), metricsLruList,
+                          it->second.lruIt);
     return it->second.width;
   }
 
-  TTF_Font *font = nullptr;
-  if (currentMode == FontMode::INTER_ONLY) {
-    font = fonts[style];
-  } else if (currentMode == FontMode::FALLBACK_ONLY) {
-    font = fallbackFonts[style] ? fallbackFonts[style] : fonts[style];
-  } else {
-    font = fonts[style];
-    if (HasWideChars(text) && fallbackFonts[style]) {
-      font = fallbackFonts[style];
-    }
-  }
-
+  TTF_Font *font = PickFont(text, style, face);
   if (!font)
     return 0;
 
@@ -289,36 +362,57 @@ int TextRenderer::MeasureTextWidthWithKey(const char *text, uint64_t key,
 }
 
 int TextRenderer::GetLineHeight(TextStyle style) {
-  TTF_Font *font = fonts[style];
+  TTF_Font *font = (currentMode == FontMode::FALLBACK_ONLY)
+                       ? GetFallback(style, FACE_REGULAR)
+                       : nullptr;
+  if (!font)
+    font = GetPrimary(style, FACE_REGULAR);
   if (!font)
     return 0;
   return TTF_FontHeight(font);
 }
+
+int TextRenderer::GetAscent(TextStyle style) {
+  TTF_Font *font = GetPrimary(style, FACE_REGULAR);
+  if (!font)
+    return 0;
+  return TTF_FontAscent(font);
+}
+
+// Colors are 0xAABBGGRR (red in the low byte).
 void TextRenderer::SetTheme(Theme theme) {
   switch (theme) {
   case Theme::SEPIA:
-    themeColors = ThemeColors(0xFFCCE8FF, // Background: Cream/Sepia
-                              0xFF202050, // Text: Dark Brown
-                              0xFF101030, // Heading: Deep Brown
-                              0xFF606090, // Dimmed
-                              0xFF8080C0  // Selection
+    themeColors = ThemeColors(0xFFE3F1F8, // Background: warm paper #F8F1E3
+                              0xFF36465B, // Text: brown #5B4636
+                              0xFF1E2A3B, // Heading: dark brown
+                              0xFF70869C, // Dimmed
+                              0xFF2B6AC0  // Accent: amber-brown
     );
     break;
   case Theme::LIGHT:
     themeColors = ThemeColors(0xFFFFFFFF, // Background: White
-                              0xFF202020, // Text: Near Black
+                              0xFF1E1E1E, // Text: Near Black
                               0xFF000000, // Heading: Black
-                              0xFF808080, // Dimmed
-                              0xFFDDDDDD  // Selection
+                              0xFF8A8A8A, // Dimmed
+                              0xFFFF7A00  // Accent: blue #007AFF
+    );
+    break;
+  case Theme::GRAY:
+    themeColors = ThemeColors(0xFF4D4A4A, // Background: slate #4A4A4D
+                              0xFFE5E5E5, // Text
+                              0xFFFFFFFF, // Heading
+                              0xFFA8A8A8, // Dimmed
+                              0xFF0A9FFF  // Accent: orange #FF9F0A
     );
     break;
   case Theme::NIGHT:
   default:
-    themeColors = ThemeColors(0xFF000000, // Background: Black
-                              0xFFDDDDDD, // Text: Light Gray
-                              0xFFFFFFFF, // Heading: White
-                              0xFF888888, // Dimmed
-                              0xFF00C8FF  // Selection: Cyan
+    themeColors = ThemeColors(0xFF121212, // Background: near black
+                              0xFFCFCFCF, // Text: Light Gray
+                              0xFFF0F0F0, // Heading
+                              0xFF7A7A7A, // Dimmed
+                              0xFF0A9FFF  // Accent: orange #FF9F0A
     );
     break;
   }

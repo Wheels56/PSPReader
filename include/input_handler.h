@@ -16,6 +16,7 @@ public:
   bool Exit();
   bool TrianglePressed();
   bool CirclePressed();
+  bool SquarePressed();
   bool SelectPressed();
   bool UpPressed();
   bool DownPressed();
