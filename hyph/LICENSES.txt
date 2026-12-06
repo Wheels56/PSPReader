@@ -1,4 +1,4 @@
-Hyphenation patterns for PSP-BookReader
+Hyphenation patterns for PSPReader
 =======================================
 
 hyph/<lang>.pat are the pattern files from the hyph-utf8 project

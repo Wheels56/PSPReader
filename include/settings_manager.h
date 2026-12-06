@@ -116,7 +116,7 @@ public:
     FILE *f = fopen("progress.dat", "w");
     if (!f)
       return;
-    fprintf(f, "# PSP-BookReader progress v2: path chapter word percent seq\n");
+    fprintf(f, "# PSPReader progress v2: path chapter word percent seq\n");
     for (const auto &r : records)
       fprintf(f, "%s\t%d\t%d\t%.4f\t%u\n", r.path.c_str(), r.chapter, r.word,
               r.percent, (unsigned)r.lastOpened);
@@ -321,7 +321,7 @@ private:
       bookmarksDirty = true;
       return;
     }
-    fprintf(f, "# PSP-BookReader bookmarks v1: path chapter word percent "
+    fprintf(f, "# PSPReader bookmarks v1: path chapter word percent "
                "snippet\n");
     for (const auto &b : bookmarks)
       fprintf(f, "%s\t%d\t%d\t%.4f\t%s\n", b.path.c_str(), b.chapter, b.word,

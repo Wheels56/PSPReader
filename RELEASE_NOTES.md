@@ -1,15 +1,20 @@
 # Release v2.0.0: The "Real Reader" Update 📖
 
-This release makes PSP-BookReader feel like Apple Books or Kindle. Every book remembers its place, progress is shown everywhere, and pages are set with real typography.
+This release makes PSPReader feel like Apple Books or Kindle. Every book remembers its place, progress is shown everywhere, and pages are set with real typography.
 
 ## Install
 
-1. Download `PSP-BookReader-v2.0.0.zip` from the release assets.
-2. Copy the included `PSP-BookReader` folder to `PSP/GAME/` on your Memory Stick.
-3. Keep the bundled `fonts/` and `hyph/` directories next to `EBOOT.PBP`.
-4. Put your `.epub` files in `PSP/GAME/PSP-BookReader/books/`.
+1. Download `PSPReader-v2.0.0.zip` from the release assets.
+2. Copy the included `PSPReader` folder to `PSP/GAME/` on your Memory Stick.
+3. Keep the bundled `fonts/`, `hyph/` and `assets/` directories next to `EBOOT.PBP`.
+4. Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
 
-Upgrading from 1.x: overwrite the folder. Your settings and last reading position are migrated automatically.
+**Upgrading from 1.x:** the app is now called **PSPReader** and installs to `PSP/GAME/PSPReader` instead of `PSP/GAME/PSP-BookReader`. To keep your library and place, move `books/`, `config.bin` and `progress.bin` from the old folder into the new one, then delete the old folder. Your settings and last reading position are migrated automatically on first launch.
+
+## 🏷 New name, new look
+- PSP-BookReader is now **PSPReader**. The second P of "PSP" doubles as the R of "Reader".
+- New XMB icon and background: a wooden bookshelf of colorful books with the PSPReader wordmark.
+- The logo also appears on the library loading screen.
 
 ## 🚀 Changes
 

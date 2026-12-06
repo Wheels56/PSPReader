@@ -821,7 +821,7 @@ static void drawLine(TextRenderer &tr, const LineInfo &L, int y,
 // ---------------------------------------------------------------------------
 
 int main(int argc, char *argv[]) {
-  printf("PSP-BookReader: main() starting...\n");
+  printf("PSPReader: main() starting...\n");
   DebugLogger::Init();
   DebugLogger::Log("App starting...");
   SettingsManager::Get().Load();
@@ -848,7 +848,7 @@ int main(int argc, char *argv[]) {
   }
 
   SDL_Window *window =
-      SDL_CreateWindow("PSP-BookReader", SDL_WINDOWPOS_UNDEFINED,
+      SDL_CreateWindow("PSPReader", SDL_WINDOWPOS_UNDEFINED,
                        SDL_WINDOWPOS_UNDEFINED, 480, 272, 0);
   printf("Creating Renderer...\n");
   SDL_Renderer *sdlRenderer = SDL_CreateRenderer(
@@ -866,6 +866,24 @@ int main(int argc, char *argv[]) {
   if (!renderer.LoadFont(1.0f)) {
     printf("CRITICAL: Failed to load fonts!\n");
   }
+
+  // App logo (bookshelf + PSPReader wordmark) for the splash and the empty
+  // library. Optional: the app works without the file.
+  SDL_Texture *logoTex = nullptr;
+  int logoW = 0, logoH = 0;
+  if (SDL_Surface *s = IMG_Load("assets/logo_small.png")) {
+    logoTex = SDL_CreateTextureFromSurface(sdlRenderer, s);
+    logoW = s->w;
+    logoH = s->h;
+    SDL_FreeSurface(s);
+  }
+  auto drawLogo = [&](int centerY) {
+    if (!logoTex)
+      return false;
+    SDL_Rect dst = {(480 - logoW) / 2, centerY - logoH / 2, logoW, logoH};
+    SDL_RenderCopy(sdlRenderer, logoTex, nullptr, &dst);
+    return true;
+  };
 
   LibraryManager library;
   printf("Library Object Initialized (Deferred Scan)\n");
@@ -965,13 +983,22 @@ int main(int argc, char *argv[]) {
 
     if (currentState == STATE_LIBRARY) {
       if (isScanning) {
+        uint32_t splashStart = SDL_GetTicks();
         SDL_SetRenderDrawColor(sdlRenderer, 15, 15, 20, 255);
         SDL_RenderClear(sdlRenderer);
-        renderer.RenderTextCentered("SCANNING LIBRARY...", 120, 0xFFFFFFFF,
-                                    TextStyle::H2);
+        if (drawLogo(118))
+          renderer.RenderTextCentered("Loading your library...", 210,
+                                      0xFF888888, TextStyle::SMALL);
+        else
+          renderer.RenderTextCentered("SCANNING LIBRARY...", 120, 0xFFFFFFFF,
+                                      TextStyle::H2);
         SDL_RenderPresent(sdlRenderer);
         library.ScanDirectory("books");
         library.ApplyProgress();
+        // Keep the splash up briefly even when the cached scan is instant.
+        uint32_t shown = SDL_GetTicks() - splashStart;
+        if (logoTex && shown < 900)
+          SDL_Delay(900 - shown);
         isScanning = false;
         DebugLogger::Log("Library scanned. Count: %d",
                          (int)library.GetBooks().size());
@@ -1081,10 +1108,11 @@ int main(int argc, char *argv[]) {
       renderer.RenderText(countBuf, 440 - cw, 14, 0xFF888888, TextStyle::SMALL);
 
       if (books.empty()) {
-        renderer.RenderTextCentered("No books found", 100, 0xFFDDDDDD);
+        int textY = drawLogo(112) ? 190 : 100;
+        renderer.RenderTextCentered("Your shelf is empty", textY, 0xFFDDDDDD);
         renderer.RenderTextCentered(
-            "Copy .epub files to the books/ folder next to EBOOT.PBP", 130,
-            0xFF888888, TextStyle::SMALL);
+            "Copy .epub files to the books/ folder next to EBOOT.PBP",
+            textY + 30, 0xFF888888, TextStyle::SMALL);
       } else {
         int startX = 40;
         int spacing = 110;
@@ -1772,6 +1800,8 @@ int main(int argc, char *argv[]) {
   reader.Close();
   if (joy)
     SDL_JoystickClose(joy);
+  if (logoTex)
+    SDL_DestroyTexture(logoTex);
   SDL_Quit();
   sceKernelExitGame();
   return 0;
