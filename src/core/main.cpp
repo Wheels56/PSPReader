@@ -1099,13 +1099,18 @@ int main(int argc, char *argv[]) {
                pspTime.hour, pspTime.minute, battery);
       renderer.RenderText("Library", 40, 14, 0xFFFFFFFF, TextStyle::SMALL,
                           0.0f, FACE_BOLD);
-      renderer.RenderText(statusBuf, 120, 14, 0xFF888888, TextStyle::SMALL);
+      // Clock and battery on the right; book count centered above the
+      // position squares (which are centered on x = 240).
+      int sw = renderer.MeasureTextWidth(statusBuf, TextStyle::SMALL);
+      renderer.RenderText(statusBuf, 440 - sw, 14, 0xFF888888,
+                          TextStyle::SMALL);
 
       char countBuf[32];
       snprintf(countBuf, 32, "%d BOOK%s", (int)books.size(),
                books.size() == 1 ? "" : "S");
       int cw = renderer.MeasureTextWidth(countBuf, TextStyle::SMALL);
-      renderer.RenderText(countBuf, 440 - cw, 14, 0xFF888888, TextStyle::SMALL);
+      renderer.RenderText(countBuf, 240 - cw / 2, 14, 0xFF888888,
+                          TextStyle::SMALL);
 
       if (books.empty()) {
         int textY = drawLogo(112) ? 190 : 100;
@@ -1222,7 +1227,8 @@ int main(int argc, char *argv[]) {
         // Position dots
         if (books.size() <= 30) {
           for (int i = 0; i < (int)books.size(); i++) {
-            int dotX = 240 - (books.size() * 10 / 2) + i * 10;
+            // Row of 5px squares 10px apart, centered on x = 240.
+            int dotX = 240 - ((int)books.size() * 10 - 5) / 2 + i * 10;
             if (i == libSelection)
               SDL_SetRenderDrawColor(sdlRenderer, 255, 159, 10, 255);
             else
