@@ -2,6 +2,7 @@
 #include "cover_renderer.h"
 #include "debug_logger.h"
 #include "epub_reader.h"
+#include "font_catalog.h"
 #include "html_text_extractor.h"
 #include "hyphenator.h"
 #include "input_handler.h"
@@ -21,6 +22,7 @@
 #include <psppower.h>
 #include <psprtc.h>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 // PSP Screen Dimensions
@@ -860,7 +862,29 @@ int main(int argc, char *argv[]) {
   printf("Initializing TextRenderer...\n");
   TextRenderer renderer;
   renderer.Initialize(sdlRenderer);
-  renderer.SetFontFamily(settings.fontFamily);
+
+  // User fonts dropped into fonts/custom/ (scanned once at startup).
+  std::vector<CustomFontFamily> customFonts = FontCatalog::Scan("fonts/custom");
+  DebugLogger::Log("Custom font families: %d", (int)customFonts.size());
+  auto findCustomFont = [&](const char *name) {
+    for (size_t i = 0; i < customFonts.size(); i++)
+      if (strcasecmp(customFonts[i].name.c_str(), name) == 0)
+        return (int)i;
+    return -1;
+  };
+  // Applies settings.fontFamily to the renderer. A custom font that is no
+  // longer on the Memory Stick falls back to the default serif.
+  auto applyFontFamily = [&]() {
+    if (settings.fontFamily == FontFamily::CUSTOM) {
+      int idx = findCustomFont(settings.customFont);
+      if (idx < 0)
+        settings.fontFamily = FontFamily::SERIF;
+      else
+        renderer.SetCustomFamily(customFonts[idx].files);
+    }
+    renderer.SetFontFamily(settings.fontFamily);
+  };
+  applyFontFamily();
   renderer.SetTheme(settings.theme);
   printf("Loading fonts...\n");
   if (!renderer.LoadFont(1.0f)) {
@@ -1047,7 +1071,7 @@ int main(int argc, char *argv[]) {
             if (!hyphenator.LoadForLanguage(lang))
               DebugLogger::Log("No hyphenation patterns for '%s'",
                                lang ? lang : "");
-            renderer.SetFontFamily(settings.fontFamily);
+            applyFontFamily();
             renderer.LoadFont(readerFontScale);
             renderer.SetTheme(settings.theme);
             renderer.ClearCache();
@@ -1634,12 +1658,26 @@ int main(int argc, char *argv[]) {
           s.theme = (Theme)(((int)s.theme + dir + kThemeCount) % kThemeCount);
           renderer.SetTheme(s.theme);
           break;
-        case 1: // Font family
-          s.fontFamily = s.fontFamily == FontFamily::SERIF ? FontFamily::SANS
-                                                           : FontFamily::SERIF;
-          renderer.SetFontFamily(s.fontFamily);
+        case 1: // Font family: Serif, Sans, then each custom family
+        {
+          int n = 2 + (int)customFonts.size();
+          int cur = (int)s.fontFamily;
+          if (s.fontFamily == FontFamily::CUSTOM) {
+            int idx = findCustomFont(s.customFont);
+            cur = idx < 0 ? 0 : 2 + idx;
+          }
+          int next = (cur + dir + n) % n;
+          if (next < 2) {
+            s.fontFamily = (FontFamily)next;
+          } else {
+            s.fontFamily = FontFamily::CUSTOM;
+            snprintf(s.customFont, sizeof(s.customFont), "%s",
+                     customFonts[next - 2].name.c_str());
+          }
+          applyFontFamily();
           reflow = true;
           break;
+        }
         case 2: // Font Size
         {
           float f = s.fontScale + (0.1f * dir);
@@ -1737,9 +1775,17 @@ int main(int argc, char *argv[]) {
           snprintf(valBuf, 64, "%s", themeNames[(int)s.theme]);
           break;
         case 1:
-          snprintf(valBuf, 64, "%s",
-                   s.fontFamily == FontFamily::SERIF ? "Serif (PT Serif)"
-                                                     : "Sans (Inter)");
+          if (s.fontFamily == FontFamily::CUSTOM) {
+            // Long names would run into the label: keep ~24 characters.
+            std::string name = s.customFont;
+            if (name.size() > 24)
+              name = name.substr(0, 22) + "...";
+            snprintf(valBuf, 64, "%s", name.c_str());
+          } else {
+            snprintf(valBuf, 64, "%s",
+                     s.fontFamily == FontFamily::SERIF ? "Serif (PT Serif)"
+                                                       : "Sans (Inter)");
+          }
           break;
         case 2:
           snprintf(valBuf, 64, "%d%%", (int)(s.fontScale * 100 + 0.5f));

@@ -7,6 +7,9 @@ Install:
 3. Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
 4. Launch PSPReader from the PSP Game menu.
 
+Your own fonts: copy .ttf/.otf files into PSPReader/fonts/custom/, restart,
+then pick them in Settings -> Font (see fonts/custom/README.txt).
+
 Reader controls:
 
 - Right / R: next page. Left / L: previous page.
@@ -24,6 +27,7 @@ Included:
 - `PSPReader/fonts/Inter-{Regular,Bold,Italic,BoldItalic}.ttf` (OFL 1.1)
 - `PSPReader/fonts/DroidSansFallback.ttf` (Apache 2.0)
 - `PSPReader/assets/logo_small.png`: splash logo
+- `PSPReader/fonts/custom/README.txt`: how to add your own fonts
 - `PSPReader/hyph/*.pat`: hyphenation patterns (see hyph/LICENSES.txt)
 
 Upgrading from PSP-BookReader 1.x: move `books/`, `config.bin` and `progress.bin`

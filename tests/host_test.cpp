@@ -23,6 +23,7 @@
 #include "debug_logger.h"
 #include "blank_line_layout.h"
 #include "hyphenator.h"
+#include "font_catalog.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -564,6 +565,54 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n; i++)
       aligned = aligned && ((unsigned char)w[br[i]] & 0xC0) != 0x80;
     check("cyrillic breaks found on character boundaries", aligned);
+  }
+
+  // 13. Custom fonts: file names -> families and faces.
+  {
+    auto parsed = [&](const char *file, const char *wantFam, int wantFace) {
+      std::string fam;
+      int face = -1;
+      bool ok = FontCatalog::ParseName(file, &fam, &face);
+      char label[160];
+      snprintf(label, sizeof(label), "font name %s -> '%s' face %d", file,
+               wantFam ? wantFam : "(rejected)", wantFace);
+      check(label, wantFam ? (ok && fam == wantFam && face == wantFace) : !ok);
+    };
+    using namespace FontCatalog;
+    parsed("Literata-Regular.ttf", "Literata", REGULAR);
+    parsed("Literata-Bold.ttf", "Literata", BOLD);
+    parsed("Literata-Italic.otf", "Literata", ITALIC);
+    parsed("Literata-BoldItalic.TTF", "Literata", BOLD_ITALIC);
+    parsed("Open_Sans_Bold_Italic.ttf", "Open Sans", BOLD_ITALIC);
+    parsed("My Font Bold Oblique.ttf", "My Font", BOLD_ITALIC);
+    parsed("GeorgiaBold.ttf", "Georgia", BOLD);
+    parsed("Sorbold.ttf", "Sorbold", REGULAR); // "bold" inside the name
+    parsed("Atkinson.ttf", "Atkinson", REGULAR);
+    parsed("Inter[opsz,wght].ttf", "Inter", REGULAR);
+    parsed("Bold.ttf", "Bold", REGULAR);
+    parsed("readme.txt", nullptr, 0);
+    parsed("._Literata-Bold.ttf", nullptr, 0);
+    parsed(".ttf", nullptr, 0);
+
+    std::vector<std::string> files = {
+        "Literata-Italic.ttf", "Literata-Regular.ttf", "notes.txt",
+        "literata-bold.ttf",   "Zed-Bold.ttf",         "Alpha.otf"};
+    auto fams = Group(files, "fonts/custom");
+    check("grouped into 3 families", fams.size() == 3);
+    if (fams.size() == 3) {
+      check("families sorted by name",
+            fams[0].name == "Alpha" && fams[1].name == "Literata" &&
+                fams[2].name == "Zed");
+      check("faces merged case-insensitively",
+            fams[1].files[REGULAR] == "fonts/custom/Literata-Regular.ttf" &&
+                fams[1].files[BOLD] == "fonts/custom/literata-bold.ttf" &&
+                fams[1].files[ITALIC] == "fonts/custom/Literata-Italic.ttf" &&
+                fams[1].files[BOLD_ITALIC].empty());
+      check("bold-only family gets a regular face",
+            fams[2].files[REGULAR] == "fonts/custom/Zed-Bold.ttf");
+    }
+    check("missing folder scans to nothing",
+          Scan("no/such/folder").empty());
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);

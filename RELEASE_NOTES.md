@@ -45,6 +45,11 @@ This release makes PSPReader feel like Apple Books or Kindle. Every book remembe
 - Line spacing has three presets.
 - EPUB 3 `nav.xhtml` tables of contents are supported, and NCX links resolve relative paths correctly.
 
+### 🔤 Your own fonts
+- Drop any `.ttf` or `.otf` font into `fonts/custom/`. It appears in **Settings → Font** after Serif and Sans.
+- Name the files `Family-Regular`, `-Bold`, `-Italic` and `-BoldItalic` for real bold and italic. A single file also works, and variable fonts are supported.
+- Instructions ship in `fonts/custom/README.txt`.
+
 ### 🎮 Controls
 - Right/R turns to the next page and Left/L to the previous one. Up/Down changes text size.
 - The Settings menu now has 11 options: Theme, Font, Text Size, Margins, Line Spacing, Justify, Hyphenation, Paragraphs, Progress Footer, Clock & Battery and Back to Library.
