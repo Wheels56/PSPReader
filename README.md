@@ -2,80 +2,58 @@
 
 # PSPReader
 
-**An EPUB reader for the Sony PSP that feels like Apple Books or Kindle.**
+Turn a Sony PSP into a dedicated EPUB reader. *(Formerly PSP-BookReader.)*
 
-PSPReader turns a PSP into a calm, pocket-sized e-reader:
-- It remembers your place in every book and shows how far through you are.
-- Pages are set like a printed book, with real bold and italic type, justified text and hyphenation.
-- It runs comfortably within the PSP's 32 MB of RAM and its battery.
+PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware, with cover art, persistent progress, theme controls, TATE rotation, and careful optimization for the PSP's memory and battery limits.
 
-<table>
-  <tr>
-    <td><img src="docs/screenshots/library.png" alt="Library with book covers, progress bars and '2% read' under the selected book" width="400"></td>
-    <td><img src="docs/screenshots/reading.png" alt="A page of Alice in Wonderland in PT Serif, justified, with pages left in chapter and percent read in the footer" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center">Your library, most recently read first</td>
-    <td align="center">Justified, hyphenated pages with progress in the footer</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/formatting.png" alt="Bold, italic, underlined, bold italic and struck-out words rendered in PT Serif" width="400"></td>
-    <td><img src="docs/screenshots/night.png" alt="The same page in the Night theme: light text on near-black" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center">Real bold, italic and underline</td>
-    <td align="center">Night theme (also Sepia, Light and Gray)</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/contents.png" alt="Contents panel listing chapters with the percentage where each begins" width="400"></td>
-    <td><img src="docs/screenshots/settings.png" alt="Reading Settings: theme, font, text size, margins, line spacing, justify, hyphenation, paragraphs, progress footer, clock and battery" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center">Contents and bookmarks, one button away</td>
-    <td align="center">Reading settings</td>
-  </tr>
-</table>
+## Features
 
-## What it does
+### Reading like Apple Books / Kindle
 
-### Picks up where you left off
-- **Every book keeps its own place.** Open any book and you land on the page you were reading, with a small "Resumed where you left off" note.
-- **Saving is automatic.** Your place is saved a couple of seconds after you stop turning pages and whenever you leave the book. If the battery dies mid-chapter, you lose at most a page turn or two.
-- **Reflowing keeps your spot.** Change the text size, font, margins or screen rotation and you stay on the same word.
+-   **Remembers your place in every book**: Each book keeps its own position (`progress.dat`), saved a couple of seconds after you stop turning pages and whenever you leave the book. Reopening a book drops you back on the same page with a "Resumed where you left off" toast. Changing the font, text size, margins or rotation keeps you on the same word.
+-   **Completion percentage everywhere**:
+    -   The reader footer shows how many pages are left in the chapter, the book percentage and a thin progress bar.
+    -   Each cover in the library has a progress bar, and the selected book shows "37% read", "New" or "Finished".
+    -   The library is sorted by most recently read.
+-   **Bookmarks**: Square toggles a bookmark on the current page, shown as a ribbon in the corner. Bookmarks are listed with their percentage and a text snippet.
+-   **Contents & Bookmarks panel**: Triangle opens a two-tab panel. The chapter list shows where each chapter starts as a percentage and marks the current chapter. EPUB 3 `nav.xhtml` tables of contents are supported in addition to NCX.
+-   **Rich text styles**:
+    -   **Bold**, *italic*, ***bold italic***, underline and ~~strikethrough~~ come from `<b>`/`<strong>`, `<i>`/`<em>`/`<cite>`, `<u>`/`<ins>`, `<s>`/`<del>`, inline `style="font-weight/font-style/text-decoration"`, and common class names.
+    -   True font faces are used where available (no fake slanting).
+-   **Book-quality typography**:
+    -   Two typefaces: PT Serif, the default for body text, and Inter (sans).
+    -   Justified text with first-line paragraph indents, or spaced paragraphs.
+    -   Hyphenation (Liang/TeX patterns) for English, German, French, Spanish, Italian, Portuguese and Russian, chosen from the book's language.
+    -   Headings with proper spacing, centered text, indented block quotes, bulleted and numbered lists, and scene breaks for `<hr>`.
+    -   HTML entities are decoded, curly quotes, punctuation and styled words stay glued together, and soft hyphens and zero-width spaces are handled.
+-   **Four themes**: Sepia (default), Light, Gray and Night, each with tuned text, secondary and accent colors.
 
-### Shows how far you are
-- **The page footer** shows *pages left in this chapter*, your percentage through the book and a thin progress bar. You can hide it.
-- **The library** has a progress bar under each cover. The selected book says "37% read", "New" or "Finished", and the books you're reading come first.
-- **The contents list** shows where each chapter starts, so you can see how long chapters are.
+### Platform
 
-### Sets pages like a real book
-- **Bold, italic, bold italic, underline and strikethrough** in their real typefaces. They come from the book's tags (`<b>`, `<i>`, `<em>`, `<u>`, `<s>`, ...), inline CSS and common class names.
-- **Two bundled typefaces**: PT Serif, the default, and Inter.
-- **You can add your own fonts** (see [Using your own fonts](#using-your-own-fonts)).
-- **Justified or ragged-right text**, with first-line indents or spaced paragraphs, as you prefer.
-- **Hyphenation** in English, German, French, Spanish, Italian, Portuguese and Russian, chosen from the book's language.
-- **Headings, block quotes, lists and scene breaks** with proper spacing. Curly quotes and punctuation stay attached to their words, and HTML entities display correctly.
+-   **Interface**: Library view with cover art and an optional clock and battery header.
+-   **Orientation**: Vertical (TATE) mode for a 9:16 reading aspect ratio.
+-   **Library Management**: Metadata extraction and persistent caching for library indexing.
+-   **Resource Efficiency**: LRU texture caching, lazily loaded font faces and incremental background layout.
+-   **Wide Character Support**: Conditional font switching for CJK (Chinese, Japanese, Korean) and Latin/Cyrillic scripts.
+-   **Power Management**: Dynamic frequency scaling and inactivity-based frame throttling.
 
-### Makes it yours
-- **Four themes**: Sepia, Light, Gray and Night.
-- **Text size**, margins, line spacing, justification, hyphenation and paragraph style, all in one Settings menu.
-- **Bookmarks**: press Square to mark a page. The Bookmarks tab lists each one with a text snippet and where it is in the book.
-- **Vertical (TATE) mode**: rotate the PSP for a tall, phone-like page.
+## Why It Stands Out
 
-### Built for the PSP
-- The CPU drops to 66 MHz while you read and speeds up only when you press a button, to save battery.
-- Chapters are laid out in the background, so the first page appears straight away.
-- Cover art is decoded in memory and scaled to fit the PSP's texture limits.
-- Chinese, Japanese and Korean books switch to a bundled CJK font automatically.
+-   **Built for real PSP constraints**: Designed around 32MB RAM limits, texture caps, and Memory Stick I/O bottlenecks.
+-   **Actually pleasant to read on**: Themes, font scaling, margin controls, chapter navigation, and progress persistence make it feel like a reader instead of a tech demo.
+-   **Hardware-aware battery savings**: Dynamic CPU scaling and idle throttling reduce power draw during long reading sessions.
+-   **Unusual but useful device reuse**: It gives old PSP hardware a calm, practical second life as a pocket ebook reader.
 
-## Install
+## Quick Start
 
-1. Download `PSPReader-v2.0.0.zip` from the [Releases page](https://github.com/Wheels56/PSPReader/releases), or [build it yourself](#building).
-2. Copy the `PSPReader` folder to `PSP/GAME/` on your Memory Stick. It contains `EBOOT.PBP` plus the `fonts/`, `hyph/` and `assets/` folders.
-3. Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
-4. Start **PSPReader** from the Game menu.
+1.  Download the latest packaged release from the [GitHub Releases page](https://github.com/Wheels56/psp-book-reader/releases/latest), or build it yourself with the PSP toolchain.
+2.  Copy the `PSPReader` folder (containing `EBOOT.PBP`, `fonts/`, `hyph/` and `assets/`) to `PSP/GAME/` on your Memory Stick.
+3.  Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
+4.  Launch the app from the PSP Game menu.
 
-**Coming from PSP-BookReader 1.x?** Move `books/`, `config.bin` and `progress.bin` from `PSP/GAME/PSP-BookReader` to `PSP/GAME/PSPReader`. Your settings and reading position carry over on first launch.
+Upgrading from 1.x (PSP-BookReader): move `books/`, `config.bin` and `progress.bin` from `PSP/GAME/PSP-BookReader` into `PSP/GAME/PSPReader`. Your settings and last position are migrated automatically on first launch.
+
+The logo and XMB art (`assets/logo.png`, `ICON0.PNG`, `PIC1.PNG`) are generated by `python tools/make_logo.py`.
 
 ## Controls
 
