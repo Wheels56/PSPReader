@@ -1,5 +1,5 @@
 TARGET = PSPReader
-OBJS = src/core/main.o src/core/debug_logger.o lib/pugixml/pugixml.o lib/miniz/miniz.o src/epub/epub_reader.o src/input/input_handler.o src/renderer/text_renderer.o src/renderer/cover_renderer.o src/parser/html_text_extractor.o src/library/library_manager.o src/text/hyphenator.o src/text/font_catalog.o
+OBJS = src/core/main.o src/core/debug_logger.o lib/pugixml/pugixml.o lib/miniz/miniz.o src/epub/epub_reader.o src/input/input_handler.o src/renderer/text_renderer.o src/renderer/cover_renderer.o src/parser/html_text_extractor.o src/library/library_manager.o src/text/hyphenator.o src/text/font_catalog.o src/text/script_runs.o
 
 INCDIR = include lib/pugixml lib/miniz $(shell psp-config --psp-prefix)/include/SDL2
 CFLAGS = -O2 -G0 -Wall
@@ -38,11 +38,12 @@ host-test: tests/host_test.cpp tests/stubs/text_renderer.h \
            src/core/blank_line_layout.h \
            src/parser/html_text_extractor.cpp src/text/hyphenator.cpp \
            include/hyphenator.h hyph/en.pat \
-           src/text/font_catalog.cpp include/font_catalog.h
+           src/text/font_catalog.cpp include/font_catalog.h \
+           src/text/script_runs.cpp include/script_runs.h
 	cmp -s tests/stubs/html_text_extractor.h include/html_text_extractor.h || { echo 'tests/stubs/html_text_extractor.h is out of sync with include/html_text_extractor.h - refresh it with: cp include/html_text_extractor.h tests/stubs/'; exit 1; }
 	$(HOSTCXX) -std=c++11 -Wall -Wextra $(HOSTDBGFLAGS) \
 	  -fsanitize=address,undefined \
 	  -Itests/stubs -Isrc/core -Iinclude tests/host_test.cpp \
 	  src/parser/html_text_extractor.cpp src/text/hyphenator.cpp \
-	  src/text/font_catalog.cpp -o host-test
+	  src/text/font_catalog.cpp src/text/script_runs.cpp -o host-test
 	./host-test --fuzz 20000; rc=$$?; rm -f host-test; rm -rf host-test.dSYM; exit $$rc

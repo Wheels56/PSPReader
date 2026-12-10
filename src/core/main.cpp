@@ -760,6 +760,78 @@ static void drawLine(TextRenderer &tr, const LineInfo &L, int y,
   int ty = y + (L.height - lineH) / 2;
   int thick = std::max(1, lineH / 18);
 
+  // Hyphenated words: the line may hold only the tail or the head.
+  char part[264];
+  auto wordText = [&](int i, bool &partial) -> const char * {
+    partial = false;
+    int from = (i == L.startWordIdx) ? L.startOff : 0;
+    if (i == L.endWordIdx - 1 && L.endOff > 0) {
+      int n = std::max(0, std::min<int>(L.endOff - from, 255));
+      memcpy(part, words[i] + from, n);
+      part[n++] = '-';
+      part[n] = '\0';
+      partial = true;
+      return part;
+    }
+    if (from > 0) {
+      partial = true;
+      return words[i] + from;
+    }
+    return words[i];
+  };
+
+  // Left-to-right positions first. A run of right-to-left (Hebrew) words
+  // is then mirrored inside the span it occupies, so a Hebrew phrase reads
+  // right to left while the English around it keeps its order.
+  int count = L.endWordIdx - L.startWordIdx;
+  std::vector<int> drawX(count > 0 ? count : 0);
+  std::vector<int> drawW(count > 0 ? count : 0);
+  bool anyRtl = false;
+  {
+    int px = x, gi = 0;
+    for (int i = L.startWordIdx; i < L.endWordIdx; i++) {
+      uint16_t f = wordFlags[i];
+      if (i > L.startWordIdx && !(f & WF_NOBREAK)) {
+        if (!(f & WF_NOSPACE))
+          px += geo.spaceW[(int)wordStyles[i]];
+        px += perGap + (gi < rem ? 1 : 0);
+        gi++;
+      }
+      bool partial;
+      const char *txt = wordText(i, partial);
+      int face = faceFor(wordStyles[i], f);
+      int w = partial ? tr.MeasureTextWidth(txt, wordStyles[i], face)
+                      : (wordWidths[i] >= 0 ? wordWidths[i] : 0);
+      drawX[i - L.startWordIdx] = px;
+      drawW[i - L.startWordIdx] = w;
+      px += w;
+      if (!anyRtl && ScriptRuns::IsRtlWord(words[i]))
+        anyRtl = true;
+    }
+  }
+  // A run of several right-to-left words is drawn as one string, so
+  // HarfBuzz orders the whole phrase right to left and punctuation at its
+  // edges (a closing lemma bracket) stays at the phrase's edge.
+  std::vector<int> runEnd(count > 0 ? count : 0, -1); // a -> b for a run
+  if (anyRtl) {
+    for (int a = 0; a < count;) {
+      if (!ScriptRuns::IsRtlWord(words[L.startWordIdx + a])) {
+        a++;
+        continue;
+      }
+      int b = a;
+      while (b + 1 < count &&
+             ScriptRuns::IsRtlWord(words[L.startWordIdx + b + 1]) &&
+             !(wordFlags[L.startWordIdx + b + 1] & WF_NOBREAK))
+        b++;
+      bool partial = (a == 0 && L.startOff > 0) ||
+                     (b == count - 1 && L.endOff > 0);
+      if (b > a && !partial)
+        runEnd[a] = b;
+      a = b + 1;
+    }
+  }
+
   int gapIdx = 0;
   int ulStart = -1, stStart = -1;
   for (int i = L.startWordIdx; i < L.endWordIdx; i++) {
@@ -771,31 +843,36 @@ static void drawLine(TextRenderer &tr, const LineInfo &L, int y,
       gapIdx++;
     }
     int face = faceFor(wordStyles[i], f);
-    // Hyphenated words: the line may hold only the tail or the head.
-    const char *txt = words[i];
-    char part[264];
-    bool partial = false;
-    int from = (i == L.startWordIdx) ? L.startOff : 0;
-    if (i == L.endWordIdx - 1 && L.endOff > 0) {
-      int n = std::max(0, std::min<int>(L.endOff - from, 255));
-      memcpy(part, words[i] + from, n);
-      part[n++] = '-';
-      part[n] = '\0';
-      txt = part;
-      partial = true;
-    } else if (from > 0) {
-      txt = words[i] + from;
-      partial = true;
+    bool partial;
+    const char *txt = wordText(i, partial);
+    int k = i - L.startWordIdx;
+    int dx = drawX[k];
+    std::string phrase;
+    bool skip = false;
+    for (int a = 0; a < k && !skip; a++)
+      skip = runEnd[a] >= k; // drawn with its run's first word
+    if (runEnd[k] > k) {
+      for (int j = k; j <= runEnd[k]; j++) {
+        if (j > k)
+          phrase += ' ';
+        phrase += words[L.startWordIdx + j];
+      }
+      txt = phrase.c_str();
+      // Centre the phrase in the span its words were justified into.
+      int span = drawX[runEnd[k]] + drawW[runEnd[k]] - dx;
+      int pw = tr.MeasureTextWidth(txt, wordStyles[i], face);
+      dx += (span - pw) / 2;
     }
-    uint64_t key = tr.GetCacheKey(txt, wordStyles[i], face);
-    if (isRotated)
-      tr.RenderTextWithKey(txt, key, SCREEN_WIDTH - ty, x, color,
-                           wordStyles[i], 90.0f, face);
-    else
-      tr.RenderTextWithKey(txt, key, x, ty, color, wordStyles[i], 0.0f,
-                           face);
-    int w = partial ? tr.MeasureTextWidth(txt, wordStyles[i], face)
-                    : (wordWidths[i] >= 0 ? wordWidths[i] : 0);
+    if (!skip) {
+      uint64_t key = tr.GetCacheKey(txt, wordStyles[i], face);
+      if (isRotated)
+        tr.RenderTextWithKey(txt, key, SCREEN_WIDTH - ty, dx, color,
+                             wordStyles[i], 90.0f, face);
+      else
+        tr.RenderTextWithKey(txt, key, dx, ty, color, wordStyles[i], 0.0f,
+                             face);
+    }
+    int w = drawW[k];
 
     // Underline / strikethrough runs span the spaces between words.
     bool nextUl = i + 1 < L.endWordIdx && (wordFlags[i + 1] & WF_UNDERLINE);
@@ -1064,8 +1141,10 @@ int main(int argc, char *argv[]) {
               renderer.SetFontMode(FontMode::FALLBACK_ONLY);
               DebugLogger::Log("Language: %s -> Mode: FALLBACK_ONLY", lang);
             } else {
-              renderer.SetFontMode(FontMode::INTER_ONLY);
-              DebugLogger::Log("Language: %s -> Mode: PRIMARY_ONLY",
+              // The reading font draws the text; letters it lacks (Hebrew,
+              // Greek, transliteration, CJK) come from the script fonts.
+              renderer.SetFontMode(FontMode::SMART);
+              DebugLogger::Log("Language: %s -> Mode: SMART",
                                lang ? lang : "none");
             }
             if (!hyphenator.LoadForLanguage(lang))

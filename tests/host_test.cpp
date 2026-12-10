@@ -18,12 +18,15 @@
 //   8. memory-safety edges (also covered by the --fuzz pass)
 //   9-11. inline formatting flags, entities, lists/scene breaks
 //   12. hyphenation (Liang patterns from hyph/)
+//   13. custom font catalog
+//   14. script runs (Hebrew, Greek, Fraktur fallback fonts)
 
 #include "html_text_extractor.h"
 #include "debug_logger.h"
 #include "blank_line_layout.h"
 #include "hyphenator.h"
 #include "font_catalog.h"
+#include "script_runs.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -613,6 +616,96 @@ int main(int argc, char **argv) {
     }
     check("missing folder scans to nothing",
           Scan("no/such/folder").empty());
+  }
+
+  // 14. Script runs: which font draws which part of a word.
+  {
+    using namespace ScriptRuns;
+    // Stand-in for PT Serif: ASCII, Latin-1 and general punctuation only.
+    struct Primary {
+      static bool Has(uint32_t cp, void *) {
+        return cp < 0x180 || (cp >= 0x2000 && cp <= 0x206F);
+      }
+    };
+    std::vector<ScriptRun> runs;
+    auto desc = [&](const char *w) {
+      std::string s;
+      for (const ScriptRun &r : runs) {
+        char b[48];
+        snprintf(b, sizeof b, "%d:%.*s|", r.font, r.len, w + r.start);
+        s += b;
+      }
+      return s;
+    };
+    check("ascii word stays primary",
+          !Split("Numbers", Primary::Has, nullptr, runs) && runs.empty());
+    check("latin-1 word stays primary",
+          !Split("caf\xC3\xA9", Primary::Has, nullptr, runs));
+    // (על) - parentheses stay left-to-right in the primary font.
+    const char *heb = "(\xD7\xA2\xD7\x9C)";
+    check("hebrew in parentheses splits into 3 runs",
+          Split(heb, Primary::Has, nullptr, runs) &&
+              desc(heb) == "0:(|2:\xD7\xA2\xD7\x9C|0:)|");
+    // Real gershayim (U+05F4) and a hyphen join the Hebrew run: י״י-י
+    const char *yy = "\xD7\x99\xD7\xB4\xD7\x99-\xD7\x99,";
+    check("gershayim and hyphen between hebrew letters join the run",
+          Split(yy, Primary::Has, nullptr, runs) &&
+              desc(yy) == "2:\xD7\x99\xD7\xB4\xD7\x99-\xD7\x99|0:,|");
+    // ASCII punctuation the Hebrew font lacks stays primary: עמ(י)ה
+    const char *par = "\xD7\xA2\xD7\x9E(\xD7\x99)\xD7\x94";
+    check("brackets inside hebrew stay in the primary font",
+          Split(par, Primary::Has, nullptr, runs) &&
+              desc(par) == "2:\xD7\xA2\xD7\x9E|0:(|2:\xD7\x99|0:)|2:\xD7\x94|");
+    std::vector<int> order;
+    std::vector<bool> mirror;
+    VisualOrder(par, runs, order, mirror);
+    check("inner runs of an rtl word are drawn right to left, mirrored",
+          order == std::vector<int>({4, 3, 2, 1, 0}) && mirror[1] &&
+              mirror[3] && !mirror[0]);
+    // Edge punctuation of (על)] keeps its place: it is already in order.
+    const char *edge = "(\xD7\xA2\xD7\x9C)]";
+    Split(edge, Primary::Has, nullptr, runs);
+    VisualOrder(edge, runs, order, mirror);
+    check("edge punctuation of an rtl word stays in place",
+          order == std::vector<int>({0, 1, 2}) && !mirror[0] && !mirror[2]);
+    char br[] = "(a]";
+    MirrorBrackets(br);
+    check("mirror brackets", std::string(br) == ")a[");
+    // Pointed Hebrew: the vowel point follows its letter's font.
+    const char *pointed = "\xD7\x91\xD6\xBC\xD6\xB0";
+    check("hebrew points stay with their letter",
+          Split(pointed, Primary::Has, nullptr, runs) && runs.size() == 1 &&
+              runs[0].font == SCRIPT_HEBREW && runs[0].len == 6);
+    // Greek αὐτοῦ and a trailing comma.
+    const char *grk = "\xCE\xB1\xE1\xBD\x90\xCF\x84\xCE\xBF\xE1\xBF\xA6,";
+    check("greek goes to the extra font, comma to primary",
+          Split(grk, Primary::Has, nullptr, runs) && runs.size() == 2 &&
+              runs[0].font == SCRIPT_EXTRA && runs[1].font == SCRIPT_PRIMARY);
+    // Transliteration with a dot-under letter: Ṣelopheḥad
+    const char *tr = "\xE1\xB9\xA2elophe\xE1\xB8\xA5" "ad";
+    check("dot-under letters use the extra font, rest stays primary",
+          Split(tr, Primary::Has, nullptr, runs) && runs.size() == 4 &&
+              runs[0].font == SCRIPT_EXTRA && runs[1].font == SCRIPT_PRIMARY &&
+              runs[2].font == SCRIPT_EXTRA);
+    // Fraktur G (U+1D50A) siglum followed by a period.
+    const char *frk = "\xF0\x9D\x94\x8A.";
+    check("fraktur siglum uses the fraktur font",
+          Split(frk, Primary::Has, nullptr, runs) &&
+              runs[0].font == SCRIPT_FRAKTUR && runs.size() == 2);
+    const char *cjk = "\xE4\xB8\xAD\xE6\x96\x87";
+    check("cjk uses droid fallback",
+          Split(cjk, Primary::Has, nullptr, runs) && runs.size() == 1 &&
+              runs[0].font == SCRIPT_CJK);
+    check("truncated utf-8 never overreads",
+          Split("a\xE2\x82", Primary::Has, nullptr, runs) || true);
+    int len = 0;
+    check("decode stops at a truncated sequence",
+          Decode("\xE2\x82", &len) == 0xFFFD && len == 1);
+    check("rtl word: hebrew only", IsRtlWord("\xD7\xA2\xD7\x9C]"));
+    check("rtl word: hebrew with latin is not rtl",
+          !IsRtlWord("v.\xD7\xA2\xD7\x9C"));
+    check("rtl word: english is not rtl", !IsRtlWord("Moses"));
+    check("rtl word: null is not rtl", !IsRtlWord(nullptr));
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);

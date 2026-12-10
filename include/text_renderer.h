@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common_types.h"
+#include "script_runs.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <iterator>
@@ -98,16 +99,28 @@ private:
   FontFamily family;
   std::string familyFiles[kFontFamilyCount][kFaceCount];
 
-  // Lazily opened fonts, indexed [style][face].
+  // Lazily opened fonts, indexed [style][face]. Script fonts (Greek and
+  // extended Latin, Hebrew, Fraktur, CJK) are indexed [script][style][face]
+  // by ScriptFont and only opened when a word needs them.
   TTF_Font *primary[kStyleCount][kFaceCount];
-  TTF_Font *fallback[kStyleCount][kFaceCount];
   bool primaryTried[kStyleCount][kFaceCount];
-  bool fallbackTried[kStyleCount][kFaceCount];
+  TTF_Font *script[SCRIPT_FONT_COUNT][kStyleCount][kFaceCount];
+  bool scriptTried[SCRIPT_FONT_COUNT][kStyleCount][kFaceCount];
 
   TTF_Font *GetPrimary(TextStyle style, int face);
+  TTF_Font *GetScript(int scriptFont, TextStyle style, int face);
   TTF_Font *GetFallback(TextStyle style, int face);
   TTF_Font *PickFont(const char *text, TextStyle style, int face);
   int PixelSize(TextStyle style) const;
+
+  // A word that mixes scripts is drawn as runs, each in its own font,
+  // composed on the primary font's baseline. Returns false when the word
+  // needs only one font (then PickFont's font draws it whole).
+  bool SplitRuns(const char *text, TextStyle style, int face,
+                 std::vector<ScriptRun> &runs);
+  TTF_Font *RunFont(int scriptFont, TextStyle style, int face);
+  SDL_Surface *RenderSurface(const char *text, TextStyle style, int face);
+  int MeasureRaw(const char *text, TextStyle style, int face);
 
   struct CachedTexture {
     SDL_Texture *texture;

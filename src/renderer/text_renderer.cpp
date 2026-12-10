@@ -1,5 +1,6 @@
 #include "text_renderer.h"
 #include "debug_logger.h"
+#include "script_runs.h"
 #include <cstdio>
 #include <cstring>
 
@@ -15,7 +16,21 @@ const char *kFamilyFiles[2][kFaceCount] = {
     {"fonts/Inter-Regular.ttf", "fonts/Inter-Bold.ttf",
      "fonts/Inter-Italic.ttf", "fonts/Inter-BoldItalic.ttf"},
 };
-const char *kFallbackFile = "fonts/DroidSansFallback.ttf";
+// Script fallback fonts per ScriptFont (after SCRIPT_PRIMARY) and face.
+// Hebrew has no italic: italic faces use the upright files.
+const char *kScriptFiles[SCRIPT_FONT_COUNT][kFaceCount] = {
+    {"", "", "", ""},
+    {"fonts/NotoSerifExtra-Regular.ttf", "fonts/NotoSerifExtra-Bold.ttf",
+     "fonts/NotoSerifExtra-Italic.ttf", "fonts/NotoSerifExtra-BoldItalic.ttf"},
+    {"fonts/NotoSerifHebrew-Regular.ttf", "fonts/NotoSerifHebrew-Bold.ttf",
+     "fonts/NotoSerifHebrew-Regular.ttf", "fonts/NotoSerifHebrew-Bold.ttf"},
+    {"fonts/NotoSansMath-Fraktur.ttf", "", "", ""},
+    {"fonts/DroidSansFallback.ttf", "", "", ""},
+};
+
+bool PrimaryHas(uint32_t cp, void *ctx) {
+  return TTF_GlyphIsProvided32((TTF_Font *)ctx, cp) != 0;
+}
 
 int SyntheticStyle(int face) {
   int s = TTF_STYLE_NORMAL;
@@ -26,22 +41,8 @@ int SyntheticStyle(int face) {
   return s;
 }
 
-// Helper to check for CJK/Wide characters
 TTF_Font *OpenFile(const std::string &path, int size) {
   return path.empty() ? nullptr : TTF_OpenFont(path.c_str(), size);
-}
-
-bool HasWideChars(const char *text) {
-  if (!text)
-    return false;
-  // Quick heuristic: a 3-byte UTF-8 lead byte at or above U+3000 (0xE3)
-  // means CJK. Lower 3-byte ranges (punctuation like curly quotes and
-  // dashes) are covered by the primary fonts.
-  for (const unsigned char *u = (const unsigned char *)text; *u; u++) {
-    if (*u >= 0xE3 && *u <= 0xEF)
-      return true;
-  }
-  return false;
 }
 
 } // namespace
@@ -53,9 +54,9 @@ TextRenderer::TextRenderer()
     for (int f = 0; f < kFaceCount; f++)
       familyFiles[fam][f] = kFamilyFiles[fam][f];
   memset(primary, 0, sizeof(primary));
-  memset(fallback, 0, sizeof(fallback));
+  memset(script, 0, sizeof(script));
   memset(primaryTried, 0, sizeof(primaryTried));
-  memset(fallbackTried, 0, sizeof(fallbackTried));
+  memset(scriptTried, 0, sizeof(scriptTried));
 }
 
 TextRenderer::~TextRenderer() { Shutdown(); }
@@ -82,12 +83,14 @@ void TextRenderer::CloseFonts() {
     for (int f = 0; f < kFaceCount; f++) {
       if (primary[s][f])
         TTF_CloseFont(primary[s][f]);
-      if (fallback[s][f])
-        TTF_CloseFont(fallback[s][f]);
       primary[s][f] = nullptr;
-      fallback[s][f] = nullptr;
       primaryTried[s][f] = false;
-      fallbackTried[s][f] = false;
+      for (int k = 0; k < SCRIPT_FONT_COUNT; k++) {
+        if (script[k][s][f])
+          TTF_CloseFont(script[k][s][f]);
+        script[k][s][f] = nullptr;
+        scriptTried[k][s][f] = false;
+      }
     }
   }
 }
@@ -209,34 +212,146 @@ TTF_Font *TextRenderer::GetPrimary(TextStyle style, int face) {
   return font;
 }
 
-TTF_Font *TextRenderer::GetFallback(TextStyle style, int face) {
+TTF_Font *TextRenderer::GetScript(int k, TextStyle style, int face) {
+  if (k <= SCRIPT_PRIMARY || k >= SCRIPT_FONT_COUNT)
+    return nullptr;
   int s = (int)style;
-  if (fallbackTried[s][face])
-    return fallback[s][face];
-  fallbackTried[s][face] = true;
-  TTF_Font *font = TTF_OpenFont(kFallbackFile, PixelSize(style));
-  if (font && face != FACE_REGULAR)
-    TTF_SetFontStyle(font, SyntheticStyle(face));
-  fallback[s][face] = font;
+  if (scriptTried[k][s][face])
+    return script[k][s][face];
+  scriptTried[k][s][face] = true;
+  int size = PixelSize(style);
+  TTF_Font *font = OpenFile(kScriptFiles[k][face], size);
+  if (!font && face != FACE_REGULAR) {
+    font = OpenFile(kScriptFiles[k][FACE_REGULAR], size);
+    if (font)
+      TTF_SetFontStyle(font, SyntheticStyle(face));
+  }
+  if (!font) {
+    DebugLogger::Log("Script font %d face %d unavailable", k, face);
+    return nullptr;
+  }
+  if (k == SCRIPT_HEBREW) {
+    // HarfBuzz shapes the word right to left and places the points.
+    TTF_SetFontDirection(font, TTF_DIRECTION_RTL);
+    TTF_SetFontScriptName(font, "Hebr");
+  }
+  TTF_SetFontHinting(font, TTF_HINTING_LIGHT);
+  script[k][s][face] = font;
   return font;
+}
+
+TTF_Font *TextRenderer::GetFallback(TextStyle style, int face) {
+  return GetScript(SCRIPT_CJK, style, face);
 }
 
 TTF_Font *TextRenderer::PickFont(const char *text, TextStyle style,
                                  int face) {
   if (face < 0 || face >= kFaceCount)
     face = FACE_REGULAR;
-  if (currentMode == FontMode::INTER_ONLY)
-    return GetPrimary(style, face);
   if (currentMode == FontMode::FALLBACK_ONLY) {
     TTF_Font *f = GetFallback(style, face);
     return f ? f : GetPrimary(style, face);
   }
-  if (HasWideChars(text)) {
-    TTF_Font *f = GetFallback(style, face);
-    if (f)
-      return f;
-  }
+  (void)text;
   return GetPrimary(style, face);
+}
+
+TTF_Font *TextRenderer::RunFont(int k, TextStyle style, int face) {
+  TTF_Font *f = (k == SCRIPT_PRIMARY) ? nullptr : GetScript(k, style, face);
+  if (!f && k != SCRIPT_PRIMARY && k != SCRIPT_EXTRA)
+    f = GetScript(SCRIPT_EXTRA, style, face); // e.g. Fraktur file missing
+  return f ? f : GetPrimary(style, face);
+}
+
+bool TextRenderer::SplitRuns(const char *text, TextStyle style, int face,
+                             std::vector<ScriptRun> &runs) {
+  if (currentMode != FontMode::SMART)
+    return false;
+  if (face < 0 || face >= kFaceCount)
+    face = FACE_REGULAR;
+  TTF_Font *p = GetPrimary(style, face);
+  if (!p)
+    return false;
+  return ScriptRuns::Split(text, PrimaryHas, p, runs);
+}
+
+SDL_Surface *TextRenderer::RenderSurface(const char *text, TextStyle style,
+                                         int face) {
+  SDL_Color white = {255, 255, 255, 255};
+  std::vector<ScriptRun> runs;
+  if (!SplitRuns(text, style, face, runs)) {
+    TTF_Font *font = PickFont(text, style, face);
+    return font ? TTF_RenderUTF8_Blended(font, text, white) : nullptr;
+  }
+  TTF_Font *base = GetPrimary(style, face);
+  if (!base)
+    return nullptr;
+  // Render each run, then lay them side by side on the primary baseline.
+  struct Piece {
+    SDL_Surface *s;
+    int x, y;
+  };
+  std::vector<Piece> pieces;
+  int ascent = TTF_FontAscent(base);
+  int height = TTF_FontHeight(base);
+  int x = 0, width = 0;
+  std::string part;
+  std::vector<int> order;
+  std::vector<bool> mirror;
+  ScriptRuns::VisualOrder(text, runs, order, mirror);
+  for (int idx : order) {
+    const ScriptRun &r = runs[idx];
+    part.assign(text + r.start, r.len);
+    if (mirror[idx])
+      ScriptRuns::MirrorBrackets(&part[0]);
+    TTF_Font *f = RunFont(r.font, style, face);
+    int w = 0, h = 0;
+    TTF_SizeUTF8(f, part.c_str(), &w, &h);
+    SDL_Surface *s = TTF_RenderUTF8_Blended(f, part.c_str(), white);
+    if (s) {
+      Piece pc = {s, x, ascent - TTF_FontAscent(f)};
+      pieces.push_back(pc);
+      if (x + s->w > width)
+        width = x + s->w;
+    }
+    x += w;
+  }
+  if (x > width)
+    width = x;
+  SDL_Surface *out = nullptr;
+  if (width > 0)
+    out = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32,
+                                         SDL_PIXELFORMAT_ARGB8888);
+  for (Piece &pc : pieces) {
+    if (out) {
+      // Copy pixels and alpha as they are; the runs do not overlap.
+      SDL_SetSurfaceBlendMode(pc.s, SDL_BLENDMODE_NONE);
+      SDL_Rect dst = {pc.x, pc.y, pc.s->w, pc.s->h};
+      SDL_BlitSurface(pc.s, NULL, out, &dst);
+    }
+    SDL_FreeSurface(pc.s);
+  }
+  return out;
+}
+
+int TextRenderer::MeasureRaw(const char *text, TextStyle style, int face) {
+  std::vector<ScriptRun> runs;
+  int w = 0, h = 0;
+  if (!SplitRuns(text, style, face, runs)) {
+    TTF_Font *font = PickFont(text, style, face);
+    if (!font || TTF_SizeUTF8(font, text, &w, &h) != 0)
+      return -1;
+    return w;
+  }
+  int total = 0;
+  std::string part;
+  for (const ScriptRun &r : runs) {
+    part.assign(text + r.start, r.len);
+    if (TTF_SizeUTF8(RunFont(r.font, style, face), part.c_str(), &w, &h) ==
+        0)
+      total += w;
+  }
+  return total;
 }
 
 uint64_t TextRenderer::GetCacheKey(const char *text, TextStyle style,
@@ -276,8 +391,8 @@ void TextRenderer::RenderTextWithKey(const char *text, uint64_t key, int x,
     // Update LRU: move to back
     lruList.splice(lruList.end(), lruList, cached->lruIt);
   } else {
-    TTF_Font *font = PickFont(text, style, face);
-    if (!font)
+    SDL_Surface *surface = RenderSurface(text, style, face);
+    if (!surface)
       return;
 
     // Evict if cache full
@@ -291,11 +406,6 @@ void TextRenderer::RenderTextWithKey(const char *text, uint64_t key, int x,
         cache.erase(old);
       }
     }
-
-    SDL_Color white = {255, 255, 255, 255};
-    SDL_Surface *surface = TTF_RenderUTF8_Blended(font, text, white);
-    if (!surface)
-      return;
 
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
     if (!texture) {
@@ -366,12 +476,8 @@ int TextRenderer::MeasureTextWidthWithKey(const char *text, uint64_t key,
     return it->second.width;
   }
 
-  TTF_Font *font = PickFont(text, style, face);
-  if (!font)
-    return 0;
-
-  int w, h;
-  if (TTF_SizeUTF8(font, text, &w, &h) == 0) {
+  int w = MeasureRaw(text, style, face);
+  if (w >= 0) {
     // Evict if metrics cache full
     if (metricsCache.size() >= MAX_METRICS_CACHE_SIZE &&
         !metricsLruList.empty()) {
