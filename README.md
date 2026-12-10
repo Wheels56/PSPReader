@@ -34,7 +34,7 @@ PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware
 -   **Orientation**: Vertical (TATE) mode for a 9:16 reading aspect ratio.
 -   **Library Management**: Metadata extraction and persistent caching for library indexing.
 -   **Resource Efficiency**: LRU texture caching, lazily loaded font faces and incremental background layout.
--   **Wide Character Support**: Conditional font switching for CJK (Chinese, Japanese, Korean) and Latin/Cyrillic scripts.
+-   **Many scripts**: Hebrew (drawn right to left, with vowel points), polytonic Greek, extended Latin for transliteration (ḥ, ṣ, ā), Fraktur sigla (𝔊, 𝔖) and CJK. Each character missing from the reading font is drawn with a bundled Noto or Droid font, on the same baseline.
 -   **Power Management**: Dynamic frequency scaling and inactivity-based frame throttling.
 
 ## Why It Stands Out
@@ -142,6 +142,7 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
   - Positions are stored as word indices, which is why any reflow returns you to the same word.
 - **Fonts.**
   - Each size and style (regular, bold, italic, bold italic) is opened only the first time it's drawn.
+  - A word is split into runs by the font that has its characters. Hebrew runs are shaped right to left by HarfBuzz, and neighbouring Hebrew words on a line are drawn as one phrase so they read in the right order.
   - Rendered words go into an LRU texture cache. Measurements go into an FNV-1a–hashed metrics cache, so laying out a page is mostly arithmetic.
 - **Memory.**
   - Covers over 2 MB are skipped.
@@ -162,6 +163,7 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
 | `fonts/PTSerif-*.ttf` (ParaType) | SIL Open Font License 1.1, see `fonts/PTSerif-OFL.txt` |
 | `fonts/Inter-*.ttf` (Rasmus Andersson) | SIL Open Font License 1.1, see `fonts/Inter-OFL.txt` |
 | `fonts/DroidSansFallback.ttf` | Apache License 2.0 |
+| `fonts/NotoSerifExtra-*.ttf`, `fonts/NotoSerifHebrew-*.ttf`, `fonts/NotoSansMath-Fraktur.ttf` (Noto, subset by `tools/make_script_fonts.py`) | SIL Open Font License 1.1, see `fonts/Noto-OFL.txt` |
 | `hyph/*.pat` (hyph-utf8 / TeX hyphenation patterns) | Per-language licenses, see `hyph/LICENSES.txt` |
 
 Contributions are welcome via pull requests.

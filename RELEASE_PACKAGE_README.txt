@@ -26,6 +26,7 @@ Included:
 - `PSPReader/fonts/PTSerif-{Regular,Bold,Italic,BoldItalic}.ttf` (OFL 1.1)
 - `PSPReader/fonts/Inter-{Regular,Bold,Italic,BoldItalic}.ttf` (OFL 1.1)
 - `PSPReader/fonts/DroidSansFallback.ttf` (Apache 2.0)
+- `PSPReader/fonts/NotoSerifExtra-{Regular,Bold,Italic,BoldItalic}.ttf`, `NotoSerifHebrew-{Regular,Bold}.ttf`, `NotoSansMath-Fraktur.ttf` (OFL 1.1, see `Noto-OFL.txt`): Greek, Hebrew, transliteration and Fraktur
 - `PSPReader/assets/logo_small.png`: splash logo
 - `PSPReader/fonts/custom/README.txt`: how to add your own fonts
 - `PSPReader/hyph/*.pat`: hyphenation patterns (see hyph/LICENSES.txt)
