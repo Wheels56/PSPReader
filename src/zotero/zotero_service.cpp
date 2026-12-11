@@ -249,6 +249,7 @@ void SyncPositions() {
                          t.first.c_str(), v);
         Lock l;
         PositionSync::Sent(g_sync, t.first, t.second, v);
+        g_st.positionsSent++;
         break;
       }
       DebugLogger::Log("Zotero: sending position of %s: HTTP %ld %s",

@@ -29,6 +29,7 @@ struct Status {
   int filesSerial = 0;       // bumps when a book is added to or removed from books/
   bool listed = false;       // listed from Zotero this session
   bool canWrite = false;     // the key may send positions to Zotero
+  int positionsSent = 0;     // bumps each time Zotero accepts a position
   std::string current;       // key being downloaded
   long long done = 0, total = -1;
   std::vector<std::string> queue;            // keys waiting to download

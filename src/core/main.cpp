@@ -155,9 +155,9 @@ static uint32_t toastUntil = 0;
 
 int running = 0;
 
-static void showToast(const char *msg) {
+static void showToast(const char *msg, uint32_t ms = 1400) {
   snprintf(toastText, sizeof(toastText), "%s", msg);
-  toastUntil = SDL_GetTicks() + 1400;
+  toastUntil = SDL_GetTicks() + ms;
 }
 
 static bool isNewlineWord(int i) {
@@ -1233,6 +1233,14 @@ int main(int argc, char *argv[]) {
     frameCount++;
     input.Update();
     ZoteroService::Status zotero = ZoteroService::GetStatus();
+    // Confirm on the library screen when the place you left a book at has
+    // reached Zotero (the sync runs in the background after leaving it).
+    static int seenPositionsSent = 0;
+    if (zotero.positionsSent != seenPositionsSent) {
+      seenPositionsSent = zotero.positionsSent;
+      if (currentState == STATE_LIBRARY)
+        showToast("Place saved to Zotero", 2500);
+    }
 
     uint32_t now = SDL_GetTicks();
     bool isIdle = (now - lastInputTicks > 2000);
