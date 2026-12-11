@@ -158,6 +158,7 @@ Everything sits next to `EBOOT.PBP`, so it travels with the app folder:
 | `zotero.txt` | Your Zotero API key and userID (keep this file private) |
 | `zotero_<userID>.cache` | The list of EPUBs in your Zotero library, for offline use |
 | `zotero_<userID>.positions` | Reading positions shared with Zotero, and any waiting to be sent |
+| `debug.log` | A log for troubleshooting, written only while a file named `debug.txt` is in the PSPReader folder (off by default, to save battery) |
 | `books/zotero-<key>.epub` | Books downloaded from Zotero, named by their Zotero attachment key |
 | `cacert.pem` | Root certificates for HTTPS (Amazon, Let's Encrypt), built by `tools/make_cacert.py` |
 
@@ -192,6 +193,7 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
 - **Storage.**
   - `config.bin` has a magic number and a size header, so new settings can be added without breaking older files.
   - Progress is written once per reading pause, not on every page turn, to spare the Memory Stick.
+  - No debug log is written unless you ask for one with `debug.txt`.
 - **Power.**
   - The CPU runs at 333 MHz for heavy one-off work (scanning the library, opening a book), 222 MHz while you're pressing buttons, and drops to 66 MHz two seconds after you settle on a page, which is most of your reading time. The speed is chosen after the frame's button presses are read, so the work a press starts never runs at 66 MHz.
   - The CPU runs at 333 MHz while Zotero is working (secure connections are heavy work for the PSP), and Wi-Fi is switched off as soon as nothing needs it. Connections are reused between requests, so the slow part of a secure connection happens about once per session.

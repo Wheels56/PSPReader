@@ -3,6 +3,8 @@
 #include <cstdarg>
 #include <cstdio>
 
+// Writes debug.log, only when the PSPReader folder holds a file named
+// debug.txt (logging is off otherwise, to spare the battery).
 class DebugLogger {
 public:
   static void Init();

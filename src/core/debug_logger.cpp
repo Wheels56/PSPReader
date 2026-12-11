@@ -10,6 +10,14 @@ unsigned int g_lastFlushUs = 0;
 FILE *DebugLogger::logFile = nullptr;
 
 void DebugLogger::Init() {
+  // Off unless asked for: writing the log costs Memory Stick writes and
+  // battery. A file named debug.txt in the PSPReader folder turns it on.
+  FILE *marker = fopen("debug.txt", "r");
+  if (!marker) {
+    remove("debug.log"); // an old log would only mislead
+    return;
+  }
+  fclose(marker);
   logFile = fopen("debug.log", "w");
   if (logFile) {
     fprintf(logFile, "=== PSPReader Debug Log ===\n");
