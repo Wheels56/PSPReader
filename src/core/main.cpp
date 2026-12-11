@@ -38,8 +38,10 @@
 // free (512 KB if it is not set, which is too little), so the threshold
 // is what counts. The emulator does not really load the Wi-Fi modules, so
 // it never shows the problem.
+#ifndef PSPREADER_LITE
 PSP_HEAP_SIZE_KB(-1);
 PSP_HEAP_THRESHOLD_SIZE_KB(4096);
+#endif
 
 // PSP Screen Dimensions
 #define SCREEN_WIDTH 480
@@ -1028,12 +1030,14 @@ int main(int argc, char *argv[]) {
   // system use most of it. This does not switch the radio on; that
   // happens only when Zotero needs to connect.
   logFreeMemory("at start");
+#ifndef PSPREADER_LITE
   {
     ZoteroConfig zc;
     std::string netErr;
     if (ZoteroClient::LoadConfig(zc) && zc.Valid() && !Net::Init(netErr))
       DebugLogger::Log("Net: early init failed: %s", netErr.c_str());
   }
+#endif
   logFreeMemory("after network modules");
   // Opt-in Zotero connection test (zotero.txt "selftest = 1"): writes
   // zotero_selftest.txt. Does nothing without that file and line.
@@ -2161,10 +2165,14 @@ int main(int argc, char *argv[]) {
                 (currentState == STATE_SETTINGS &&
                  previousState == STATE_READER);
   std::string quitKey = inBook ? Shelf::KeyFromPath(currentBookPath) : "";
+#ifdef PSPREADER_LITE
+  quitKey.clear(); // no Zotero in this build
+#endif
   if (!quitKey.empty()) {
     std::string cfi = placeToCfi(reader);
     if (!cfi.empty()) {
       ZoteroService::SavePosition(quitKey, cfi);
+#ifndef PSPREADER_LITE
       if (sceWlanGetSwitchState() != 0) {
         SDL_SetRenderDrawColor(sdlRenderer, 15, 15, 20, 255);
         SDL_RenderClear(sdlRenderer);
@@ -2175,6 +2183,7 @@ int main(int argc, char *argv[]) {
         SDL_Delay(100); // let the worker pick up the request
         ZoteroService::FinishSync(15000);
       }
+#endif
     }
   }
   if (currentState != STATE_LIBRARY)

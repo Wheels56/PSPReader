@@ -30,6 +30,8 @@ PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware
 
 ### Your Zotero library over Wi-Fi
 
+Zotero support comes in the **PSPReader+Zotero** package. The plain **PSPReader** package leaves it out: no Wi-Fi code at all, a smaller EBOOT and more memory for books.
+
 -   **Download books like a Kindle**: Triangle on the shelf opens your Zotero library: every EPUB in My Library, with title, author, year and size. Pick one and press Cross to download just that book. It appears on the shelf as soon as it is done.
 -   **Keeps going in the background**: downloads queue up and continue while you read. Progress shows on the Zotero screen and in the library header, and Square cancels.
 -   **Collections**: L and R show one Zotero collection at a time.
@@ -59,7 +61,11 @@ See [Connecting Zotero](#connecting-zotero) to set it up.
 
 ## Quick Start
 
-1.  Download the latest packaged release from the [GitHub Releases page](https://github.com/Wheels56/psp-book-reader/releases/latest), or build it yourself with the PSP toolchain.
+1.  Download the latest release from the [GitHub Releases page](https://github.com/Wheels56/PSPReader/releases/latest), or build it yourself with the PSP toolchain. There are two packages:
+    -   `PSPReader-vX.Y.Z.zip`: the reader on its own. It never uses Wi-Fi.
+    -   `PSPReader-Zotero-vX.Y.Z.zip`: **PSPReader+Zotero**, the same reader plus downloads and reading-position sync with your Zotero library over Wi-Fi.
+
+    Both install to the same folder and share your books, settings and progress, so you can switch at any time by copying the other package over it.
 2.  Copy the `PSPReader` folder (containing `EBOOT.PBP`, `fonts/`, `hyph/` and `assets/`) to `PSP/GAME/` on your Memory Stick.
 3.  Put your `.epub` files in `PSP/GAME/PSPReader/books/`.
 4.  Launch the app from the PSP Game menu.
@@ -68,7 +74,7 @@ Upgrading from 1.x (PSP-BookReader): move `books/`, `config.bin` and `progress.b
 
 ## Connecting Zotero
 
-PSPReader reads your library with a Zotero API key.
+This needs the PSPReader+Zotero package. PSPReader reads your library with a Zotero API key.
 
 1.  On the PSP, set up your Wi-Fi in Settings > Network Settings.
 2.  Sign in at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and create a new private key. Tick "Allow library access". To send your reading position back to Zotero, also tick "Allow write access"; PSPReader only ever writes reading positions with it. Without write access, positions still come from Zotero to the PSP, just not the other way.
@@ -167,13 +173,14 @@ Everything sits next to `EBOOT.PBP`, so it travels with the app folder:
 You need the [PSPDEV](https://pspdev.github.io/) toolchain with SDL2, SDL2_ttf and SDL2_image installed (`psp-pacman`). pugixml and miniz are vendored in `lib/`.
 
 ```sh
-make                      # builds EBOOT.PBP
+make                      # builds EBOOT.PBP (PSPReader+Zotero)
+make ZOTERO=0             # builds PSPReader without Zotero (make clean between the two)
 wsl -- bash build.sh      # the same, from Windows via WSL
 make host-test            # unit tests + 20,000-run fuzz pass (no PSP SDK needed)
 python tools/make_logo.py # redraws assets/logo.png, ICON0.PNG and PIC1.PNG
 ```
 
-To make a release, copy `EBOOT.PBP` together with the `fonts/`, `hyph/` and `assets/` folders into a `PSPReader/` folder.
+To make a release, run `tools/build_release.sh` (in WSL), which builds both EBOOTs, then `python tools/package_release.py X.Y.Z`, which writes both zips to `dist/`.
 
 The host tests build the HTML extractor, layout helpers, hyphenator and font catalog under AddressSanitizer and UBSan.
 

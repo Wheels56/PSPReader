@@ -92,7 +92,7 @@ void NewShare() {
 bool g_connected = false;
 bool g_trace = false;
 const char *kCaFile = "cacert.pem";
-const char *kUserAgent = "PSPReader/2.1 (PSP; libcurl)";
+const char *kUserAgent = "PSPReader/2.2 (PSP; libcurl)";
 } // namespace
 
 bool Net::Init(std::string &err) {

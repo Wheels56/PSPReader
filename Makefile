@@ -13,6 +13,16 @@ LDFLAGS =
 # ("could not fixup imports") and return garbage byte counts.
 LIBS = -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lSDL2main -lSDL2 -lGL -lz -lstdc++ -lpng -ljpeg -lpspvfpu -lpsphprm -lpspaudio -lpspvram -lpspgu -lpspgum -lpsppower -lpsprtc -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpthreadglue -lpthread -lcglue -lpspwlan -lpspnet_apctl -lpspnet_resolver -lpspnet_inet -lpspnet -lpsputility
 
+# make ZOTERO=0 builds PSPReader without Zotero (the lite package): no
+# Wi-Fi, curl or Mbed TLS in the EBOOT, and no memory set aside for them.
+# Run make clean when switching between the two.
+ZOTERO ?= 1
+ifeq ($(ZOTERO),0)
+OBJS := $(filter-out src/zotero/zotero_client.o src/zotero/zotero_service.o src/net/net.o,$(OBJS)) src/zotero/zotero_lite.o
+LIBS := $(filter-out -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lpspwlan -lpspnet_apctl -lpspnet_resolver -lpspnet_inet -lpspnet,$(LIBS))
+CFLAGS += -DPSPREADER_LITE
+endif
+
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSPReader
 PSP_EBOOT_ICON = ICON0.PNG
