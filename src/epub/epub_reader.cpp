@@ -340,11 +340,21 @@ bool EpubReader::ParseContentOpf(const uint8_t *data, size_t size,
   }
 
   pugi::xml_node spine = package.child("spine");
-  int chapterIdx = 1;
+  metadata.spineStep = 6;
+  int elementIdx = 0;
+  for (pugi::xml_node n = package.first_child(); n; n = n.next_sibling())
+    if (n.type() == pugi::node_element) {
+      elementIdx++;
+      if (n == spine)
+        metadata.spineStep = 2 * elementIdx;
+    }
+  int chapterIdx = 1, itemrefIdx = -1;
   for (pugi::xml_node itemref : spine.children("itemref")) {
+    itemrefIdx++;
     const char *idref = itemref.attribute("idref").value();
     if (manifestHrefs.count(idref)) {
       ChapterInfo chapter;
+      chapter.itemref = itemrefIdx;
       strncpy(chapter.id, idref, 63);
       strncpy(chapter.href, manifestHrefs[idref].c_str(), 127);
 

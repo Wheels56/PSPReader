@@ -1,9 +1,23 @@
 #include "debug_logger.h"
 #include <cstring>
+#include <pspthreadman.h>
+
+namespace {
+bool g_dirty = false;
+unsigned int g_lastFlushUs = 0;
+} // namespace
 
 FILE *DebugLogger::logFile = nullptr;
 
 void DebugLogger::Init() {
+  // Off unless asked for: writing the log costs Memory Stick writes and
+  // battery. A file named debug.txt in the PSPReader folder turns it on.
+  FILE *marker = fopen("debug.txt", "r");
+  if (!marker) {
+    remove("debug.log"); // an old log would only mislead
+    return;
+  }
+  fclose(marker);
   logFile = fopen("debug.log", "w");
   if (logFile) {
     fprintf(logFile, "=== PSPReader Debug Log ===\n");
@@ -24,8 +38,17 @@ void DebugLogger::Log(const char *format, ...) {
   va_end(args2);
   va_end(args);
   fprintf(logFile, "\n");
-  // Removed: fflush(logFile);
-  // Removed: fflush(stdout);
+  g_dirty = true;
+  if (sceKernelGetSystemTimeLow() - g_lastFlushUs >= 1000000)
+    Flush();
+}
+
+void DebugLogger::Flush() {
+  if (!logFile || !g_dirty)
+    return;
+  fflush(logFile);
+  g_dirty = false;
+  g_lastFlushUs = sceKernelGetSystemTimeLow();
 }
 
 void DebugLogger::Close() {

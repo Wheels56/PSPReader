@@ -1,15 +1,20 @@
 #include "blank_line_layout.h"
 #include "cover_renderer.h"
 #include "debug_logger.h"
+#include "epub_cfi.h"
 #include "epub_reader.h"
 #include "font_catalog.h"
 #include "html_text_extractor.h"
 #include "hyphenator.h"
 #include "input_handler.h"
 #include "library_manager.h"
+#include "net.h"
 #include "power_utils.h"
 #include "settings_manager.h"
 #include "text_renderer.h"
+#include "zotero_client.h"
+#include "zotero_screen.h"
+#include "zotero_service.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <algorithm>
@@ -19,11 +24,24 @@
 #include <cstring>
 #include <pspdisplay.h>
 #include <pspkernel.h>
+#include <pspwlan.h>
 #include <psppower.h>
 #include <psprtc.h>
 #include <string>
 #include <strings.h>
 #include <vector>
+
+// How much user memory to leave outside the C heap, for the Wi-Fi modules
+// and the threads the app and the system create (0x800200D9, "memory
+// block alloc failed", when it runs out). With a negative heap size the
+// SDK's libcglue ignores the number itself and leaves the threshold below
+// free (512 KB if it is not set, which is too little), so the threshold
+// is what counts. The emulator does not really load the Wi-Fi modules, so
+// it never shows the problem.
+#ifndef PSPREADER_LITE
+PSP_HEAP_SIZE_KB(-1);
+PSP_HEAP_THRESHOLD_SIZE_KB(4096);
+#endif
 
 // PSP Screen Dimensions
 #define SCREEN_WIDTH 480
@@ -114,7 +132,7 @@ static bool isRotated = false;
 // App state
 // ---------------------------------------------------------------------------
 
-enum AppState { STATE_LIBRARY, STATE_READER, STATE_SETTINGS };
+enum AppState { STATE_LIBRARY, STATE_READER, STATE_SETTINGS, STATE_ZOTERO };
 static AppState currentState = STATE_LIBRARY;
 static AppState previousState = STATE_LIBRARY; // To return from settings
 
@@ -139,9 +157,9 @@ static uint32_t toastUntil = 0;
 
 int running = 0;
 
-static void showToast(const char *msg) {
+static void showToast(const char *msg, uint32_t ms = 1400) {
   snprintf(toastText, sizeof(toastText), "%s", msg);
-  toastUntil = SDL_GetTicks() + 1400;
+  toastUntil = SDL_GetTicks() + ms;
 }
 
 static bool isNewlineWord(int i) {
@@ -665,6 +683,93 @@ static void goToPosition(int ch, int word, EpubReader &reader,
   ensurePageReady(reader, renderer, currentPageIdx);
 }
 
+// Text characters (code points that are not spaces) in word i of the
+// loaded chapter: the unit epub_cfi.cpp measures a chapter in.
+static long long wordChars(int i) {
+  if (i < 0 || i >= chapterWordCount || !words[i] || isNewlineWord(i))
+    return 0;
+  long long n = 0;
+  for (int k = 0; k < wordLens[i]; k++) {
+    unsigned char c = (unsigned char)words[i][k];
+    if ((c & 0xC0) != 0x80 && c != ' ' && c != '\t' && c != '\n')
+      n++;
+  }
+  return n;
+}
+
+static long long chapterChars() {
+  long long n = 0;
+  for (int i = 0; i < chapterWordCount; i++)
+    n += wordChars(i);
+  return n;
+}
+
+// Jumps to `fraction` (0..1) of the way through chapter ch.
+static void goToFraction(int ch, double fraction, EpubReader &reader,
+                         TextRenderer &renderer,
+                         HtmlTextExtractor &extractor) {
+  const EpubMetadata &meta = reader.GetMetadata();
+  if (ch < 0 || ch >= (int)meta.spine.size())
+    return;
+  currentChapter = ch;
+  resetLayout(ch, reader, extractor);
+  // The word holding that share of the chapter's text.
+  long long target = (long long)(fraction * (double)chapterChars());
+  long long acc = 0;
+  int w = 0;
+  while (w < chapterWordCount - 1 && acc + wordChars(w) <= target)
+    acc += wordChars(w++);
+  layoutState.targetWordIdx = std::max(0, w);
+  resolveTarget(reader, renderer);
+  ensurePageReady(reader, renderer, currentPageIdx);
+}
+
+// Zotero's reading position (an EPUB CFI) for this book: the chapter and
+// how far into it. False if it does not fit the book.
+static bool cfiToPlace(const std::string &text, EpubReader &reader, int &ch,
+                       double &fraction) {
+  EpubCfi cfi;
+  if (!Cfi::Parse(text, cfi))
+    return false;
+  const EpubMetadata &meta = reader.GetMetadata();
+  for (int i = 0; i < (int)meta.spine.size(); i++) {
+    if (meta.spine[i].itemref != cfi.itemref)
+      continue;
+    uint8_t *xhtml = reader.LoadChapter(i);
+    if (!xhtml)
+      return false;
+    fraction = Cfi::ToFraction((const char *)xhtml, meta.spine[i].uncompSize,
+                               cfi.path, cfi.offset);
+    free(xhtml);
+    ch = i;
+    return fraction >= 0;
+  }
+  return false;
+}
+
+// The current page as an EPUB CFI, for Zotero. "" on the title page.
+static std::string placeToCfi(EpubReader &reader) {
+  const EpubMetadata &meta = reader.GetMetadata();
+  if (currentChapter < 0 || currentChapter >= (int)meta.spine.size())
+    return "";
+  long long total = chapterChars(), before = 0;
+  int start = currentPageStartWord();
+  for (int i = 0; i < start && i < chapterWordCount; i++)
+    before += wordChars(i);
+  double fraction = total > 0 ? (double)before / (double)total : 0.0;
+  uint8_t *xhtml = reader.LoadChapter(currentChapter);
+  if (!xhtml)
+    return "";
+  EpubCfi cfi;
+  cfi.spineStep = meta.spineStep;
+  cfi.itemref = meta.spine[currentChapter].itemref;
+  bool ok = Cfi::FromFraction((const char *)xhtml,
+                              meta.spine[currentChapter].uncompSize, fraction,
+                              cfi.path, cfi.offset);
+  free(xhtml);
+  return ok ? Cfi::Format(cfi) : "";
+}
+
 // ---------------------------------------------------------------------------
 // Drawing helpers in "logical" page coordinates. When the screen is
 // rotated (TATE), the logical page is 272x480 and is mapped onto the
@@ -899,6 +1004,13 @@ static void drawLine(TextRenderer &tr, const LineInfo &L, int y,
 
 // ---------------------------------------------------------------------------
 
+// Free user memory (outside the C heap) in the log, to see what uses it.
+static void logFreeMemory(const char *where) {
+  DebugLogger::Log("Memory %s: %d KB free, largest block %d KB", where,
+                   (int)(sceKernelTotalFreeMemSize() / 1024),
+                   (int)(sceKernelMaxFreeMemSize() / 1024));
+}
+
 int main(int argc, char *argv[]) {
   printf("PSPReader: main() starting...\n");
   DebugLogger::Init();
@@ -913,12 +1025,33 @@ int main(int argc, char *argv[]) {
                    (int)settings.theme);
 
   scePowerSetClockFrequency(333, 333, 166);
+  // With Zotero set up, load the Wi-Fi modules now, while the memory the
+  // heap leaves free is still there: later the app's threads and the
+  // system use most of it. This does not switch the radio on; that
+  // happens only when Zotero needs to connect.
+  logFreeMemory("at start");
+#ifndef PSPREADER_LITE
+  {
+    ZoteroConfig zc;
+    std::string netErr;
+    if (ZoteroClient::LoadConfig(zc) && zc.Valid() && !Net::Init(netErr))
+      DebugLogger::Log("Net: early init failed: %s", netErr.c_str());
+  }
+#endif
+  logFreeMemory("after network modules");
+  // Opt-in Zotero connection test (zotero.txt "selftest = 1"): writes
+  // zotero_selftest.txt. Does nothing without that file and line.
+  ZoteroClient::RunSelfTest();
   printf("Initializing SDL...\n");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) <
       0) {
     printf("SDL_Init FAILED: %s\n", SDL_GetError());
     return 1;
   }
+  logFreeMemory("after SDL_Init");
+  // Zotero downloads run on their own thread (only with zotero.txt).
+  ZoteroService::Start();
+  logFreeMemory("after Zotero thread");
 
   SDL_Joystick *joy = nullptr;
   if (SDL_NumJoysticks() > 0) {
@@ -1004,6 +1137,13 @@ int main(int argc, char *argv[]) {
   int settingsSelection = 0;
 
   auto leaveReader = [&]() {
+    // A book from Zotero: share the place with Zotero.
+    std::string zkey = Shelf::KeyFromPath(currentBookPath);
+    if (!zkey.empty()) {
+      std::string cfi = placeToCfi(reader);
+      if (!cfi.empty())
+        ZoteroService::SavePosition(zkey, cfi);
+    }
     recordProgress(reader.GetMetadata());
     SettingsManager::Get().FlushProgress();
     currentState = STATE_LIBRARY;
@@ -1014,33 +1154,107 @@ int main(int argc, char *argv[]) {
     renderer.ClearCache();
     library.ApplyProgress();
     libSelection = 0; // most recently read book is first
+    reader.Close(); // let go of the file (it may be removed from Zotero)
   };
+
+  // Opens a book in the reader, where it was left off.
+  auto openBook = [&](const std::string &path) -> bool {
+    // Opening reads and lays out a lot: full speed for it.
+    if (currentPowerMode != POWER_MODE_PERFORMANCE) {
+      SetPowerMode(POWER_MODE_PERFORMANCE);
+      currentPowerMode = POWER_MODE_PERFORMANCE;
+    }
+    if (reader.Open(path.c_str())) {
+      currentState = STATE_READER;
+      currentBookPath = path;
+      currentChapter = -1;
+      showNavMenu = false;
+      layoutState.complete = true;
+      layoutState.chapterIndex = -1;
+      totalLines = 0;
+      pageStarts.clear();
+      currentPageIdx = 0;
+      computeBookWeights(reader.GetMetadata());
+
+      const char *lang = reader.GetMetadata().language;
+      if (lang &&
+          (strncmp(lang, "zh", 2) == 0 || strncmp(lang, "ja", 2) == 0 ||
+           strncmp(lang, "ko", 2) == 0)) {
+        renderer.SetFontMode(FontMode::FALLBACK_ONLY);
+        DebugLogger::Log("Language: %s -> Mode: FALLBACK_ONLY", lang);
+      } else {
+        // The reading font draws the text; letters it lacks (Hebrew,
+        // Greek, transliteration, CJK) come from the script fonts.
+        renderer.SetFontMode(FontMode::SMART);
+        DebugLogger::Log("Language: %s -> Mode: SMART",
+                         lang ? lang : "none");
+      }
+      if (!hyphenator.LoadForLanguage(lang))
+        DebugLogger::Log("No hyphenation patterns for '%s'",
+                         lang ? lang : "");
+      applyFontFamily();
+      renderer.LoadFont(readerFontScale);
+      renderer.SetTheme(settings.theme);
+      renderer.ClearCache();
+      geoDirty = true;
+
+      if (!renderer.IsValid()) {
+        DebugLogger::Log("ERROR: Fonts failed to load!");
+      }
+
+      // Resume where this book was left off (like Kindle/Apple
+      // Books); brand new books open on their cover.
+      const BookRecord *rec = SettingsManager::Get().FindRecord(path);
+      // A book from Zotero, read further on the computer since: go there.
+      std::string zcfi = ZoteroService::TakeZoteroPosition(
+          Shelf::KeyFromPath(path));
+      int zch = -1;
+      double zfrac = 0;
+      if (!zcfi.empty() && cfiToPlace(zcfi, reader, zch, zfrac)) {
+        goToFraction(zch, zfrac, reader, renderer, htmlExtractor);
+        showToast("Moved to your place from Zotero");
+      } else if (rec && rec->chapter >= 0) {
+        goToPosition(rec->chapter, rec->word, reader, renderer,
+                     htmlExtractor);
+        showToast("Resumed where you left off");
+      } else {
+        coverRenderer.ShowCover(sdlRenderer, reader, 2000);
+        input.Update(); // drop the key that skipped the cover
+      }
+      SettingsManager::Get().TouchBook(path);
+      recordProgress(reader.GetMetadata());
+    } else {
+      showToast("Could not open this book");
+      return false;
+    }
+    return true;
+  };
+
+  ZoteroScreen zoteroScreen;
+  int seenFilesSerial = -1;
 
   while (running) {
     frameCount++;
     input.Update();
+    ZoteroService::Status zotero = ZoteroService::GetStatus();
+    // Confirm on the library screen when the place you left a book at has
+    // reached Zotero (the sync runs in the background after leaving it).
+    static int seenPositionsSent = 0;
+    if (zotero.positionsSent != seenPositionsSent) {
+      seenPositionsSent = zotero.positionsSent;
+      if (currentState == STATE_LIBRARY)
+        showToast("Place saved to Zotero", 2500);
+    }
 
-    // --- Power Management Logic ---
-    PowerMode targetMode = POWER_MODE_BALANCED;
     uint32_t now = SDL_GetTicks();
     bool isIdle = (now - lastInputTicks > 2000);
-
-    if (isScanning) {
-      targetMode = POWER_MODE_PERFORMANCE;
-    } else if (isIdle && layoutState.complete) {
-      targetMode = POWER_MODE_SAVING;
-    }
-
-    if (targetMode != currentPowerMode) {
-      SetPowerMode(targetMode);
-      currentPowerMode = targetMode;
-      DebugLogger::Log("PowerMode changed: %d", (int)targetMode);
-    }
 
     // Save the reading position once the reader has settled on a page,
     // instead of writing to the Memory Stick on every page turn.
     if (isIdle && SettingsManager::Get().ProgressDirty())
       SettingsManager::Get().FlushProgress();
+    if (isIdle)
+      DebugLogger::Flush(); // HOME > Quit Game skips Close()
 
     // --- Frame Throttling ---
     if (currentPowerMode == POWER_MODE_SAVING) {
@@ -1057,6 +1271,26 @@ int main(int argc, char *argv[]) {
 
     if (input.HasActiveInput()) {
       lastInputTicks = SDL_GetTicks(); // Continuous activity
+    }
+
+    // --- Power Management Logic ---
+    // Decided after reading this frame's buttons, so the work a press
+    // starts (opening a book, turning a page) never runs at the idle
+    // 66 MHz.
+    {
+      PowerMode targetMode = POWER_MODE_BALANCED;
+      bool idleNow = SDL_GetTicks() - lastInputTicks > 2000;
+      // Zotero's TLS work is CPU-bound on the PSP: full speed while it
+      // runs (it switches Wi-Fi off and goes quiet when done).
+      if (isScanning || zotero.Busy())
+        targetMode = POWER_MODE_PERFORMANCE;
+      else if (idleNow && layoutState.complete)
+        targetMode = POWER_MODE_SAVING;
+      if (targetMode != currentPowerMode) {
+        SetPowerMode(targetMode);
+        currentPowerMode = targetMode;
+        DebugLogger::Log("PowerMode changed: %d", (int)targetMode);
+      }
     }
     if (input.StartPressed()) {
       if (currentState == STATE_READER) {
@@ -1081,6 +1315,21 @@ int main(int argc, char *argv[]) {
     }
 
     const ThemeColors &themeColors = renderer.GetThemeColors();
+
+    // A Zotero download finished or a book was removed: update the shelf
+    // (not while reading; the shelf catches up on the way back).
+    if (!isScanning && currentState != STATE_READER) {
+      if (seenFilesSerial < 0) {
+        seenFilesSerial = zotero.filesSerial;
+      } else if (zotero.filesSerial != seenFilesSerial) {
+        seenFilesSerial = zotero.filesSerial;
+        library.ScanDirectory("books");
+        library.ApplyProgress();
+        int count = (int)library.GetBooks().size();
+        if (libSelection >= count)
+          libSelection = count > 0 ? count - 1 : 0;
+      }
+    }
 
     if (currentState == STATE_LIBRARY) {
       if (isScanning) {
@@ -1120,63 +1369,15 @@ int main(int argc, char *argv[]) {
         if (libSelection >= (int)books.size())
           libSelection = (int)books.size() - 1;
 
-        if (input.CrossPressed()) {
-          std::string path = books[libSelection].filename;
-          if (reader.Open(path.c_str())) {
-            currentState = STATE_READER;
-            currentBookPath = path;
-            currentChapter = -1;
-            showNavMenu = false;
-            layoutState.complete = true;
-            layoutState.chapterIndex = -1;
-            totalLines = 0;
-            pageStarts.clear();
-            currentPageIdx = 0;
-            computeBookWeights(reader.GetMetadata());
+        if (input.CrossPressed())
+          openBook(books[libSelection].filename);
+      }
 
-            const char *lang = reader.GetMetadata().language;
-            if (lang &&
-                (strncmp(lang, "zh", 2) == 0 || strncmp(lang, "ja", 2) == 0 ||
-                 strncmp(lang, "ko", 2) == 0)) {
-              renderer.SetFontMode(FontMode::FALLBACK_ONLY);
-              DebugLogger::Log("Language: %s -> Mode: FALLBACK_ONLY", lang);
-            } else {
-              // The reading font draws the text; letters it lacks (Hebrew,
-              // Greek, transliteration, CJK) come from the script fonts.
-              renderer.SetFontMode(FontMode::SMART);
-              DebugLogger::Log("Language: %s -> Mode: SMART",
-                               lang ? lang : "none");
-            }
-            if (!hyphenator.LoadForLanguage(lang))
-              DebugLogger::Log("No hyphenation patterns for '%s'",
-                               lang ? lang : "");
-            applyFontFamily();
-            renderer.LoadFont(readerFontScale);
-            renderer.SetTheme(settings.theme);
-            renderer.ClearCache();
-            geoDirty = true;
-
-            if (!renderer.IsValid()) {
-              DebugLogger::Log("ERROR: Fonts failed to load!");
-            }
-
-            // Resume where this book was left off (like Kindle/Apple
-            // Books); brand new books open on their cover.
-            const BookRecord *rec = SettingsManager::Get().FindRecord(path);
-            if (rec && rec->chapter >= 0) {
-              goToPosition(rec->chapter, rec->word, reader, renderer,
-                           htmlExtractor);
-              showToast("Resumed where you left off");
-            } else {
-              coverRenderer.ShowCover(sdlRenderer, reader, 2000);
-              input.Update(); // drop the key that skipped the cover
-            }
-            SettingsManager::Get().TouchBook(path);
-            recordProgress(reader.GetMetadata());
-          } else {
-            showToast("Could not open this book");
-          }
-        }
+      if (input.TrianglePressed() && zotero.configured) {
+        currentState = STATE_ZOTERO;
+        logFreeMemory("opening Zotero");
+        zoteroScreen.Enter();
+        continue;
       }
 
       // --- LIBRARY RENDER ---
@@ -1208,9 +1409,20 @@ int main(int argc, char *argv[]) {
       renderer.RenderText(statusBuf, 440 - sw, 14, 0xFF888888,
                           TextStyle::SMALL);
 
-      char countBuf[32];
-      snprintf(countBuf, 32, "%d BOOK%s", (int)books.size(),
+      char countBuf[48];
+      snprintf(countBuf, sizeof countBuf, "%d BOOK%s", (int)books.size(),
                books.size() == 1 ? "" : "S");
+      if (zotero.phase == ZoteroService::DOWNLOADING && zotero.total > 0)
+        snprintf(countBuf, sizeof countBuf, "DOWNLOADING %d%%",
+                 (int)std::min(99LL, zotero.done * 100 / zotero.total));
+      if (zotero.configured) {
+        // Triangle opens Zotero
+        int lw = renderer.MeasureTextWidth("Library", TextStyle::SMALL,
+                                           FACE_BOLD);
+        DrawPadButton(sdlRenderer, PAD_TRIANGLE, 40 + lw + 14, 18);
+        renderer.RenderText("Zotero", 40 + lw + 30, 14, 0xFF888888,
+                            TextStyle::SMALL);
+      }
       int cw = renderer.MeasureTextWidth(countBuf, TextStyle::SMALL);
       renderer.RenderText(countBuf, 240 - cw / 2, 14, 0xFF888888,
                           TextStyle::SMALL);
@@ -1219,7 +1431,9 @@ int main(int argc, char *argv[]) {
         int textY = drawLogo(112) ? 190 : 100;
         renderer.RenderTextCentered("Your shelf is empty", textY, 0xFFDDDDDD);
         renderer.RenderTextCentered(
-            "Copy .epub files to the books/ folder next to EBOOT.PBP",
+            zotero.configured
+                ? "Press Triangle to download books from your Zotero library"
+                : "Copy .epub files to the books/ folder next to EBOOT.PBP",
             textY + 30, 0xFF888888, TextStyle::SMALL);
       } else {
         int startX = 40;
@@ -1342,6 +1556,26 @@ int main(int argc, char *argv[]) {
         }
       }
 
+      if (toastText[0] && SDL_GetTicks() < toastUntil) {
+        int tw = renderer.MeasureTextWidth(toastText, TextStyle::SMALL);
+        SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 200);
+        SDL_Rect bg = {(480 - tw) / 2 - 10, 112, tw + 20, 24};
+        SDL_RenderFillRect(sdlRenderer, &bg);
+        renderer.RenderText(toastText, (480 - tw) / 2, 115, 0xFFFFFFFF,
+                            TextStyle::SMALL);
+      }
+    } else if (currentState == STATE_ZOTERO) {
+      ZoteroScreen::Action act = zoteroScreen.Update(input);
+      if (act.kind == ZoteroScreen::Action::BACK) {
+        zoteroScreen.Leave();
+        currentState = STATE_LIBRARY;
+        continue;
+      }
+      if (act.kind == ZoteroScreen::Action::OPEN && openBook(act.path)) {
+        zoteroScreen.Leave();
+        continue;
+      }
+      zoteroScreen.Render(sdlRenderer, renderer, frameCount);
       if (toastText[0] && SDL_GetTicks() < toastUntil) {
         int tw = renderer.MeasureTextWidth(toastText, TextStyle::SMALL);
         SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 200);
@@ -1924,6 +2158,34 @@ int main(int argc, char *argv[]) {
   } // End while(running)
 
   DebugLogger::Log("App exiting, shutting down systems...");
+  DebugLogger::Flush();
+  // Quitting from inside a book from Zotero: send its place first, as
+  // leaving the book would (with the Wi-Fi switch on).
+  bool inBook = currentState == STATE_READER ||
+                (currentState == STATE_SETTINGS &&
+                 previousState == STATE_READER);
+  std::string quitKey = inBook ? Shelf::KeyFromPath(currentBookPath) : "";
+#ifdef PSPREADER_LITE
+  quitKey.clear(); // no Zotero in this build
+#endif
+  if (!quitKey.empty()) {
+    std::string cfi = placeToCfi(reader);
+    if (!cfi.empty()) {
+      ZoteroService::SavePosition(quitKey, cfi);
+#ifndef PSPREADER_LITE
+      if (sceWlanGetSwitchState() != 0) {
+        SDL_SetRenderDrawColor(sdlRenderer, 15, 15, 20, 255);
+        SDL_RenderClear(sdlRenderer);
+        renderer.LoadFont(1.0f);
+        renderer.RenderTextCentered("Saving your place to Zotero...", 128,
+                                    0xFFFFFFFF, TextStyle::SMALL);
+        SDL_RenderPresent(sdlRenderer);
+        SDL_Delay(100); // let the worker pick up the request
+        ZoteroService::FinishSync(15000);
+      }
+#endif
+    }
+  }
   if (currentState != STATE_LIBRARY)
     recordProgress(reader.GetMetadata());
   SettingsManager::Get().Save();
@@ -1933,7 +2195,19 @@ int main(int argc, char *argv[]) {
     SDL_JoystickClose(joy);
   if (logoTex)
     SDL_DestroyTexture(logoTex);
+  // Each step is logged and flushed, so a hang shows where it was.
+  bool workerStopped = ZoteroService::Stop();
+  DebugLogger::Log("Exit: Zotero stopped: %s", workerStopped ? "yes" : "no");
+  DebugLogger::Flush();
   SDL_Quit();
+  DebugLogger::Log("Exit: SDL closed");
+  DebugLogger::Flush();
+  // Taking the network down under a worker that is still in a request
+  // can hang; the system's exit cleans up after it instead.
+  if (workerStopped)
+    Net::Shutdown();
+  DebugLogger::Log("Exit: network closed");
+  DebugLogger::Close();
   sceKernelExitGame();
   return 0;
 }

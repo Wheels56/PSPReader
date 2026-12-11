@@ -20,6 +20,10 @@
 //   12. hyphenation (Liang patterns from hyph/)
 //   13. custom font catalog
 //   14. script runs (Hebrew, Greek, Fraktur fallback fonts)
+//   15. JSON reader (also fuzzed)
+//   17. Zotero shelf: titles, filters, the cache file (also fuzzed)
+//   18. EPUB CFIs and Zotero reading positions (also fuzzed)
+//   16. Zotero API: config, URLs, response parsing
 
 #include "html_text_extractor.h"
 #include "debug_logger.h"
@@ -27,6 +31,12 @@
 #include "hyphenator.h"
 #include "font_catalog.h"
 #include "script_runs.h"
+#include "json_lite.h"
+#include "zotero_api.h"
+#include "zotero_shelf.h"
+#include "zotero_sync.h"
+#include "epub_cfi.h"
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -218,6 +228,86 @@ static void fuzz(int iters) {
     int maxWords = (it % 7 == 0) ? 3 : 2048;
 
     ex.ExtractWords(html, words, styles, lens, maxWords, buf, bufSize);
+  }
+  // JSON reader: random mutations of a Zotero-like document.
+  const char *doc = "[{\"key\":\"AB12\",\"data\":{\"title\":\"N\\u00e9\\ud835"
+                    "\\udd0a\",\"n\":-1.5e3,\"a\":[true,false,null,{}]}}]";
+  const char *jalpha = "{}[]\":,\\u0123456789abcdefeEtrunl-+. ";
+  const int jn = (int)strlen(jalpha);
+  const int dlen = (int)strlen(doc);
+  for (int it = 0; it < iters; it++) {
+    std::string t(doc);
+    for (int k = 0; k < 4; k++) {
+      seed = seed * 1103515245 + 12345;
+      int pos = (seed >> 16) % (dlen + 1);
+      seed = seed * 1103515245 + 12345;
+      char ch = jalpha[(seed >> 16) % jn];
+      if (pos < (int)t.size() && (seed & 0x100))
+        t[pos] = ch;
+      else
+        t.insert(t.begin() + std::min(pos, (int)t.size()), ch);
+    }
+    if (it % 50 == 0)
+      t = std::string((seed >> 16) % 200, '['); // deep nesting
+    seed = seed * 1103515245 + 12345;
+    t.resize((seed >> 16) % (t.size() + 1)); // truncation
+    JsonValue v;
+    Json::Parse(t.data(), t.size(), v);
+    std::vector<ZoteroAttachment> atts;
+    ZoteroApi::ParseAttachments(t, atts);
+  }
+  // The shelf cache: mutate a valid file byte by byte.
+  ZoteroShelf base;
+  base.version = 7;
+  ZoteroCollection col;
+  col.key = "COLL0001";
+  col.name = "Set";
+  base.collections.push_back(col);
+  for (int i = 0; i < 3; i++) {
+    ZoteroBook b;
+    b.key = "BOOK000" + std::to_string(i);
+    b.title = "Title " + std::to_string(i);
+    b.collections.push_back("COLL0001");
+    base.books.push_back(b);
+  }
+  std::string good = Shelf::Serialize(base);
+  for (int it = 0; it < iters; it++) {
+    std::string t = good;
+    for (int k = 0; k < 1 + it % 4; k++) {
+      seed = seed * 1103515245 + 12345;
+      int pos = (seed >> 16) % (t.size() + 1);
+      char ch = "\t\n,-0A\xC3 B9"[(seed >> 8) % 10];
+      if (pos < (int)t.size())
+        t[pos] = ch;
+    }
+    seed = seed * 1103515245 + 12345;
+    t.resize((seed >> 16) % (t.size() + 1));
+    ZoteroShelf s;
+    EpubCfi cfi;
+    Cfi::Parse(t.substr(0, 80), cfi);
+    if (Shelf::Parse(t, s))
+      for (int c = -1; c < (int)s.collections.size(); c++)
+        Shelf::Filter(s, c);
+  }
+  // CFIs and XHTML for the reading-position code.
+  const std::string page =
+      "<html><head><style>p{}</style></head><body><h1>A b</h1>"
+      "<p>cc <i>dd</i> ee</p><div><p>ff</p></div></body></html>";
+  const std::string cfiText = "/6/16!/4/4/3:2";
+  for (int it = 0; it < iters; it++) {
+    std::string x = page, c = cfiText;
+    seed = seed * 1103515245 + 12345;
+    x[(seed >> 16) % x.size()] = "<>/ab \"&;"[(seed >> 8) % 9];
+    seed = seed * 1103515245 + 12345;
+    c[(seed >> 16) % c.size()] = "/!:,0123[]"[(seed >> 8) % 10];
+    EpubCfi cfi;
+    if (Cfi::Parse(c, cfi))
+      Cfi::ToFraction(x.data(), x.size(), cfi.path, cfi.offset);
+    std::vector<int> path;
+    int off = 0;
+    Cfi::FromFraction(x.data(), x.size(), (it % 101) / 100.0, path, off);
+    SyncState st;
+    PositionSync::Parse(c + "\n" + x, st);
   }
   DebugLogger::quiet = false;
   printf("fuzz done: %d iterations\n", iters);
@@ -706,6 +796,400 @@ int main(int argc, char **argv) {
           !IsRtlWord("v.\xD7\xA2\xD7\x9C"));
     check("rtl word: english is not rtl", !IsRtlWord("Moses"));
     check("rtl word: null is not rtl", !IsRtlWord(nullptr));
+  }
+
+
+  // --- 15. JSON reader ---
+  {
+    JsonValue v;
+    std::string err;
+    const char *j = "{\"a\": [1, -2.5e1, \"x\\ty\", true, null],"
+                    " \"b\": {\"c\": \"caf\\u00e9\"}, \"d\": false}";
+    check("json: parses an object", Json::Parse(j, strlen(j), v) &&
+                                        v.type == JsonValue::OBJECT);
+    const JsonValue *a = v.Get("a");
+    check("json: array members", a && a->type == JsonValue::ARRAY &&
+                                     a->items.size() == 5 &&
+                                     a->items[1].number == -25.0 &&
+                                     a->items[2].str == "x\ty" &&
+                                     a->items[3].boolean &&
+                                     a->items[4].type == JsonValue::NUL);
+    const JsonValue *c = v.Path("b.c");
+    check("json: \\u escape to utf-8 and dotted path",
+          c && c->str == "caf\xC3\xA9");
+    check("json: typed lookups with defaults",
+          v.String("missing", "dflt") == "dflt" && v.Number("d", 7) == 7);
+    const char *pair = "\"\\ud835\\udd0a\"";
+    check("json: surrogate pair (fraktur G)",
+          Json::Parse(pair, strlen(pair), v) && v.str == "\xF0\x9D\x94\x8A");
+    const char *bad[] = {"{\"a\":}", "[1,]", "{\"a\" 1}", "\"abc", "tru",
+                         "[\"\\ud835\"]", "01x", "{} {}", "", "[\"a\n\"]"};
+    bool allFail = true;
+    for (const char *b : bad)
+      if (Json::Parse(b, strlen(b), v, &err))
+        allFail = false;
+    check("json: malformed inputs fail", allFail);
+    check("json: error mentions the offset",
+          !Json::Parse("[1,]", 4, v, &err) && err.find("byte") != std::string::npos);
+    std::string deep(Json::kMaxDepth + 5, '[');
+    deep += std::string(Json::kMaxDepth + 5, ']');
+    check("json: too deep fails cleanly",
+          !Json::Parse(deep.data(), deep.size(), v));
+    check("json: null input", !Json::Parse(nullptr, 0, v));
+  }
+
+  // --- 16. Zotero API ---
+  {
+    ZoteroConfig c;
+    std::string cfg = "# my key\nkey = AbC123xyz\r\nuser= 1234567 \n"
+                      "wifi=2\nselftest = 2\n";
+    check("zotero: config parses", ZoteroApi::ParseConfig(cfg, c) &&
+                                       c.apiKey == "AbC123xyz" &&
+                                       c.userId == "1234567" &&
+                                       c.wifiProfile == 2 && c.selfTest == 2);
+    check("zotero: bad key characters are rejected",
+          !ZoteroApi::ParseConfig("key=abc def!\nuser=1", c) &&
+              c.apiKey.empty());
+    check("zotero: missing user is invalid",
+          !ZoteroApi::ParseConfig("key=abc", c));
+    ZoteroApi::ParseConfig("key=K1\nuser=42", c);
+    check("zotero: attachments url",
+          ZoteroApi::AttachmentsUrl(c, 100, 100) ==
+              "https://api.zotero.org/users/42/items?itemType=attachment"
+              "&format=json&start=100&limit=100");
+    check("zotero: file url", ZoteroApi::FileUrl(c, "ABCD1234") ==
+                                  "https://api.zotero.org/users/42/items/"
+                                  "ABCD1234/file");
+    std::vector<std::string> h = ZoteroApi::Headers(c);
+    check("zotero: headers carry version and key",
+          h.size() == 2 && h[0] == "Zotero-API-Version: 3" &&
+              h[1] == "Zotero-API-Key: K1");
+
+    // Shaped like the Web API's attachment listing.
+    const char *atts =
+        "[{\"key\":\"EP1\",\"version\":119,\"links\":{\"enclosure\":"
+        "{\"type\":\"application/epub+zip\",\"length\":61808297}},"
+        "\"data\":{\"key\":\"EP1\",\"version\":119,\"itemType\":\"attachment\","
+        "\"title\":\"EPUB\",\"parentItem\":\"BK1\",\"linkMode\":\"imported_url\","
+        "\"contentType\":\"application/epub+zip\",\"filename\":\"Gray - Numbers.epub\","
+        "\"md5\":\"930564dfe077c9cf72f2694b7d0d7a86\"}},"
+        "{\"key\":\"PD1\",\"data\":{\"key\":\"PD1\",\"itemType\":\"attachment\","
+        "\"contentType\":\"application/pdf\",\"filename\":\"x.pdf\"}},"
+        "{\"key\":\"EP2\",\"data\":{\"key\":\"EP2\",\"itemType\":\"attachment\","
+        "\"contentType\":\"application/octet-stream\",\"filename\":\"Y.EPUB\"}},"
+        "{\"key\":\"NT1\",\"data\":{\"key\":\"NT1\",\"itemType\":\"note\"}}]";
+    std::vector<ZoteroAttachment> a;
+    check("zotero: attachments parse (notes skipped)",
+          ZoteroApi::ParseAttachments(atts, a) && a.size() == 3);
+    check("zotero: attachment fields",
+          a.size() == 3 && a[0].key == "EP1" && a[0].parentKey == "BK1" &&
+              a[0].size == 61808297LL && a[0].version == 119 &&
+              a[0].md5 == "930564dfe077c9cf72f2694b7d0d7a86" &&
+              a[0].IsEpub() && !a[1].IsEpub() && a[1].size == -1);
+    check("zotero: .EPUB file name counts as epub", a.size() == 3 && a[2].IsEpub());
+    check("zotero: non-array body fails",
+          !ZoteroApi::ParseAttachments("{\"message\":\"Forbidden\"}", a));
+
+    const char *items =
+        "[{\"key\":\"BK1\",\"data\":{\"key\":\"BK1\",\"version\":5,\"itemType\":\"book\","
+        "\"title\":\"Numbers\",\"date\":\"1903\",\"collections\":[\"C1\"],"
+        "\"creators\":[{\"creatorType\":\"author\",\"firstName\":\"George\","
+        "\"lastName\":\"Gray\"}]}},"
+        "{\"key\":\"BK2\",\"data\":{\"key\":\"BK2\",\"title\":\"Two\",\"creators\":["
+        "{\"creatorType\":\"editor\",\"lastName\":\"Ed\"},"
+        "{\"creatorType\":\"author\",\"lastName\":\"Levine\"},"
+        "{\"creatorType\":\"author\",\"lastName\":\"Milgrom\"}]}},"
+        "{\"key\":\"BK3\",\"data\":{\"key\":\"BK3\",\"creators\":["
+        "{\"creatorType\":\"author\",\"name\":\"EBSCO\"},{\"lastName\":\"B\"},"
+        "{\"lastName\":\"C\"}]}}]";
+    std::vector<ZoteroItem> it;
+    check("zotero: items parse", ZoteroApi::ParseItems(items, it) && it.size() == 3);
+    check("zotero: item fields",
+          it.size() == 3 && it[0].title == "Numbers" && it[0].date == "1903" &&
+              it[0].creators == "Gray" && it[0].collections.size() == 1 &&
+              it[0].collections[0] == "C1");
+    check("zotero: creator summaries",
+          it.size() == 3 && it[1].creators == "Levine and Milgrom" &&
+              it[2].creators == "EBSCO et al.");
+
+    const char *cols =
+        "[{\"key\":\"C1\",\"meta\":{\"numItems\":7},\"data\":{\"key\":\"C1\","
+        "\"name\":\"Hermeneutics\",\"parentCollection\":false}},"
+        "{\"key\":\"C2\",\"data\":{\"key\":\"C2\",\"name\":\"Sub\","
+        "\"parentCollection\":\"C1\"}}]";
+    std::vector<ZoteroCollection> co;
+    check("zotero: collections parse",
+          ZoteroApi::ParseCollections(cols, co) && co.size() == 2 &&
+              co[0].numItems == 7 && co[0].parentKey.empty() &&
+              co[1].parentKey == "C1");
+
+    // Attachments of a trashed parent are dropped (the parent is missing
+    // from the top-level items); standalone ones stay.
+    std::vector<ZoteroAttachment> lib(3);
+    lib[0].key = "A1"; lib[0].parentKey = "BK1";  // parent present
+    lib[1].key = "A2"; lib[1].parentKey = "GONE"; // parent in the trash
+    lib[2].key = "A3";                            // standalone
+    ZoteroApi::KeepInLibrary(it, lib);
+    check("zotero: attachments of trashed parents are dropped",
+          lib.size() == 2 && lib[0].key == "A1" && lib[1].key == "A3");
+
+    std::string hdr = "HTTP/1.1 200 OK\r\nTotal-Results: 237\r\n"
+                      "last-modified-version: 206\r\nX: y\r\n";
+    check("zotero: headers are read case-insensitively",
+          ZoteroApi::HeaderInt(hdr, "Total-Results", -1) == 237 &&
+              ZoteroApi::HeaderInt(hdr, "Last-Modified-Version", 0) == 206 &&
+              ZoteroApi::HeaderInt(hdr, "Missing", -1) == -1 &&
+              ZoteroApi::Header(hdr, "X") == "y");
+  }
+
+  // 17. Zotero shelf
+  {
+    std::string t, c, y;
+    Shelf::FromFilename("Austen - 2002 - Pride and Prejudice.epub", t, c, y);
+    check("shelf: title from a Zotero file name",
+          t == "Pride and Prejudice" && c == "Austen" && y == "2002");
+    Shelf::FromFilename("books/Smith - A Tale - Part 2.EPUB", t, c, y);
+    check("shelf: file name without a year",
+          t == "A Tale - Part 2" && c == "Smith" && y.empty());
+    Shelf::FromFilename("plain.epub", t, c, y);
+    check("shelf: plain file name", t == "plain" && c.empty() && y.empty());
+    check("shelf: years", Shelf::Year("2013-05-01") == "2013" &&
+                              Shelf::Year("May 1992") == "1992" &&
+                              Shelf::Year("12345") == "" &&
+                              Shelf::Year("") == "");
+    check("shelf: local paths",
+          Shelf::LocalPath("ABCD2345") == "books/zotero-ABCD2345.epub" &&
+              Shelf::KeyFromPath("books/zotero-ABCD2345.epub") == "ABCD2345" &&
+              Shelf::KeyFromPath("books/zotero-.epub") == "" &&
+              Shelf::KeyFromPath("books/zotero-a b.epub") == "" &&
+              Shelf::KeyFromPath("books/other.epub") == "");
+    check("shelf: sizes", Shelf::FormatSize(-1) == "" &&
+                              Shelf::FormatSize(1) == "1 KB" &&
+                              Shelf::FormatSize(222505) == "218 KB" &&
+                              Shelf::FormatSize(61808297) == "58.9 MB");
+
+    std::vector<ZoteroCollection> cols(2);
+    cols[0].key = "COLLZZZ1"; cols[0].name = "Zeta";
+    cols[1].key = "COLLAAA1"; cols[1].name = "Alpha";
+    std::vector<ZoteroItem> items(2);
+    items[0].key = "ITEM0001"; items[0].title = "The Zebra Book";
+    items[0].creators = "Ng"; items[0].date = "2001-02-03";
+    items[0].collections.push_back("COLLAAA1");
+    items[1].key = "ITEM0002"; items[1].title = "Middle";
+    std::vector<ZoteroAttachment> epubs(3);
+    epubs[0].key = "ATT00001"; epubs[0].parentKey = "ITEM0001";
+    epubs[0].md5 = "x"; epubs[0].size = 10;
+    epubs[1].key = "ATT00002"; epubs[1].parentKey = "ITEM0002";
+    epubs[2].key = "ATT00003";
+    epubs[2].filename = "Lee - 1999 - An Apple.epub";
+    ZoteroShelf sh = Shelf::Build(cols, items, epubs, 42);
+    check("shelf: books sorted by title, ignoring articles",
+          sh.books.size() == 3 && sh.books[0].title == "An Apple" &&
+              sh.books[1].title == "Middle" &&
+              sh.books[2].title == "The Zebra Book");
+    check("shelf: details come from the parent item",
+          sh.books[2].creators == "Ng" && sh.books[2].year == "2001" &&
+              sh.books[2].Uploaded() && !sh.books[1].Uploaded() &&
+              sh.books[0].creators == "Lee");
+    check("shelf: collections sorted by name",
+          sh.collections[0].name == "Alpha" && sh.version == 42);
+    std::vector<int> f = Shelf::Filter(sh, 0);
+    check("shelf: collection filter",
+          f.size() == 1 && sh.books[f[0]].key == "ATT00001" &&
+              Shelf::Filter(sh, -1).size() == 3 &&
+              Shelf::Filter(sh, 99).size() == 3);
+
+    sh.books[0].title = "Tab\there\nnewline";
+    ZoteroShelf back;
+    bool ok = Shelf::Parse(Shelf::Serialize(sh), back);
+    check("shelf: the cache round-trips",
+          ok && back.version == 42 && back.books.size() == 3 &&
+              back.collections.size() == 2 &&
+              back.books[0].title == "Tab here newline" &&
+              back.books[2].collections.size() == 1 &&
+              back.books[2].size == 10 && back.books[2].md5 == "x" &&
+              back.books[1].size == -1);
+    // Page-image EPUBs: under one character of text per KB of file.
+    const long long big = 61808297; // a 59 MB scan
+    check("shelf: a scan with a title page only is page images",
+          Shelf::ClassifyFulltext("{\"content\":\"Numbers\",\"indexedChars\":580,"
+                                  "\"totalChars\":580}", big) == FORMAT_IMAGES);
+    check("shelf: a book with text is text",
+          Shelf::ClassifyFulltext("{\"content\":\"x\",\"totalChars\":568606}",
+                                  1716194) == FORMAT_TEXT);
+    check("shelf: content counts when totalChars is missing",
+          Shelf::ClassifyFulltext("{\"content\":\"" + std::string(2000, 'a') + "\"}",
+                                  1716194) == FORMAT_TEXT &&
+              Shelf::ClassifyFulltext("{\"content\":\"abc\"}", 1716194) ==
+                  FORMAT_IMAGES);
+    check("shelf: unreadable replies are unknown",
+          Shelf::ClassifyFulltext("", big) == FORMAT_UNKNOWN &&
+              Shelf::ClassifyFulltext("[1]", big) == FORMAT_UNKNOWN &&
+              Shelf::ClassifyFulltext("{\"x\":1}", big) == FORMAT_UNKNOWN);
+    check("shelf: the reply limit covers the threshold",
+          Shelf::FulltextLimit(big) > (size_t)Shelf::MinTextChars(big) &&
+              Shelf::MinTextChars(0) == 64 && Shelf::MinTextChars(-1) == 64);
+
+    ZoteroShelf older = sh, newer = sh;
+    older.books[2].format = FORMAT_IMAGES;
+    older.books[2].formatVersion = older.books[2].version;
+    older.books[1].format = FORMAT_TEXT;
+    older.books[1].formatVersion = older.books[1].version;
+    newer.books[1].version += 1; // the file changed: check it again
+    Shelf::CarryFormats(older, newer);
+    check("shelf: formats carry over only for unchanged files",
+          newer.books[2].ImagesOnly() && newer.books[1].format == FORMAT_UNKNOWN &&
+              newer.books[0].format == FORMAT_UNKNOWN);
+    ZoteroShelf back2;
+    check("shelf: the cache keeps formats",
+          Shelf::Parse(Shelf::Serialize(older), back2) &&
+              back2.books[2].ImagesOnly() &&
+              back2.books[2].formatVersion == older.books[2].version &&
+              back2.books[0].formatVersion == -1);
+
+    std::string cut = Shelf::Serialize(sh);
+    cut.resize(cut.size() - 4); // no END line
+    check("shelf: a cut-off cache is rejected",
+          !Shelf::Parse(cut, back) && back.books.empty());
+    check("shelf: other files are rejected",
+          !Shelf::Parse("", back) && !Shelf::Parse("hello\nEND\n", back));
+  }
+
+  // 18. EPUB CFIs and reading positions
+  {
+    EpubCfi c;
+    check("cfi: Zotero's point form",
+          Cfi::Parse("/6/16!/4/2/2/4/6/28/2/1:0", c) && c.spineStep == 6 &&
+              c.itemref == 7 && c.path.size() == 8 && c.path[5] == 28 &&
+              c.path.back() == 1 && c.offset == 0);
+    check("cfi: Zotero's range form starts at its start",
+          Cfi::Parse("\"/6/4!/4,/122:0,/122:1\"", c) && c.itemref == 1 &&
+              c.path.size() == 2 && c.path[1] == 122 && c.offset == 0);
+    check("cfi: wrapper and id assertions",
+          Cfi::Parse("epubcfi(/6/14[ch6]!/4[body]/2/1:5)", c) &&
+              c.itemref == 6 && c.path.size() == 3 && c.offset == 5);
+    check("cfi: chapter only", Cfi::Parse("/6/4!", c) && c.path.empty());
+    check("cfi: bad ones are refused",
+          !Cfi::Parse("", c) && !Cfi::Parse("/6/16", c) &&
+              !Cfi::Parse("/6/15!/4", c) && !Cfi::Parse("/6/16!/0", c) &&
+              !Cfi::Parse("abc", c) && !Cfi::Parse("/6/16!/4:x", c) &&
+              !Cfi::Parse("/6/4!/4,/1:0", c) && !Cfi::Parse("2", c));
+    EpubCfi f;
+    f.itemref = 7;
+    f.path = {4, 6, 4, 3};
+    f.offset = 1;
+    check("cfi: format", Cfi::Format(f) == "/6/16!/4/6/4/3:1");
+    f.path = {4, 2};
+    check("cfi: no offset on an element", Cfi::Format(f) == "/6/16!/4/2");
+
+    const char *x =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<head><title>T</title><style>p{}</style></head><body>"
+        "<h1>Head</h1><p>aaaa bbbb</p><div><p>cccc</p>"
+        "<p>dddd <b>eeee</b> ffff</p></div></body></html>";
+    size_t xl = strlen(x); // 28 letters in the body
+    auto near = [](double a, double b) { return a > b - 1e-9 && a < b + 1e-9; };
+    check("cfi: to fraction, start of the chapter",
+          near(Cfi::ToFraction(x, xl, {4, 2, 1}, 0), 0.0));
+    check("cfi: to fraction, an offset inside text",
+          near(Cfi::ToFraction(x, xl, {4, 4, 1}, 5), 8.0 / 28));
+    check("cfi: to fraction, text after an inline element",
+          near(Cfi::ToFraction(x, xl, {4, 6, 4, 3}, 1), 24.0 / 28));
+    check("cfi: to fraction, an element",
+          near(Cfi::ToFraction(x, xl, {4, 6}, 0), 12.0 / 28));
+    check("cfi: a path the page lacks stops where it can",
+          near(Cfi::ToFraction(x, xl, {4, 20, 1}, 0), 0.0));
+    check("cfi: unreadable XHTML", Cfi::ToFraction("<p>", 3, {4}, 0) < 0);
+    std::vector<int> path;
+    int off = -1;
+    check("cfi: from fraction finds the text",
+          Cfi::FromFraction(x, xl, 24.0 / 28, path, off) &&
+              path == std::vector<int>({4, 6, 4, 3}) && off == 1);
+    check("cfi: from fraction at the start",
+          Cfi::FromFraction(x, xl, 0, path, off) &&
+              path == std::vector<int>({4, 2, 1}) && off == 0);
+    check("cfi: from fraction past the end stays inside",
+          Cfi::FromFraction(x, xl, 1.5, path, off) &&
+              path == std::vector<int>({4, 6, 4, 3}) && off == 4);
+    bool round = true;
+    for (int i = 0; i < 28; i++) {
+      Cfi::FromFraction(x, xl, i / 28.0, path, off);
+      round = round && near(Cfi::ToFraction(x, xl, path, off), i / 28.0);
+    }
+    check("cfi: every letter survives the round trip", round);
+    const char *empty = "<html><body><img src=\"a.jpg\"/></body></html>";
+    check("cfi: a picture-only chapter",
+          Cfi::FromFraction(empty, strlen(empty), 0.5, path, off) &&
+              path == std::vector<int>({2}) &&
+              near(Cfi::ToFraction(empty, strlen(empty), path, off), 0.0));
+
+    std::map<std::string, std::pair<std::string, int>> remote;
+    check("sync: EPUB positions from settings, not PDFs or others",
+          PositionSync::ParseSettings(
+              "{\"lastPageIndex_u_ABCD2345\":{\"value\":\"/6/16!/4/2/1:0\","
+              "\"version\":41},\"lastPageIndex_u_PDF00001\":{\"value\":12,"
+              "\"version\":3},\"tagColors\":{\"value\":[],\"version\":2},"
+              "\"lastPageIndex_u_BAD\\\"KEY\":{\"value\":\"/6/2!\",\"version\":1}}",
+              remote) &&
+              remote.size() == 1 && remote["ABCD2345"].first == "/6/16!/4/2/1:0" &&
+              remote["ABCD2345"].second == 41);
+    std::map<std::string, std::pair<std::string, int>> junk;
+    check("sync: bad settings JSON", !PositionSync::ParseSettings("[", junk));
+    bool w = true;
+    check("sync: key access",
+          PositionSync::ParseKeyAccess(
+              "{\"access\":{\"user\":{\"library\":true,\"write\":true}}}", w) &&
+              w && PositionSync::ParseKeyAccess("{\"access\":{\"user\":{"
+                                                "\"library\":true}}}", w) &&
+              !w);
+    check("sync: setting body",
+          PositionSync::SettingBody("/6/4!/4/1:0", 7) ==
+              "{\"value\":\"/6/4!/4/1:0\",\"version\":7}");
+
+    SyncState st;
+    PositionSync::Merge(st, remote);
+    check("sync: a position Zotero has and PSPReader has not seen is used",
+          PositionSync::TakeNewer(st, "ABCD2345") == "/6/16!/4/2/1:0" &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "" &&
+              PositionSync::TakeNewer(st, "NONE0000") == "");
+    check("sync: PSPReader's place is queued, Zotero's own is not",
+          PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/1:0") &&
+              !PositionSync::SetPending(st, "ABCD2345", "/6/16!/4/2/1:0") &&
+              st.books["ABCD2345"].pending.empty() &&
+              PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/1:0") &&
+              !PositionSync::SetPending(st, "A B", "/6/4!") &&
+              !PositionSync::SetPending(st, "ABCD2345", "bad\tcfi"));
+    PositionSync::Sent(st, "ABCD2345", "/6/18!/4/1:0", 45);
+    check("sync: our own write is not news",
+          st.books["ABCD2345"].pending.empty() &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "");
+    remote["ABCD2345"] = std::make_pair(std::string("/6/20!/4/1:0"), 50);
+    PositionSync::Merge(st, remote);
+    PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/3:0");
+    check("sync: a newer Zotero position wins over an unsent one",
+          PositionSync::TakeNewer(st, "ABCD2345") == "/6/20!/4/1:0" &&
+              st.books["ABCD2345"].pending.empty());
+    PositionSync::Sent(st, "ABCD2345", "/6/22!/4/1:0", 999); // bad belief
+    remote["ABCD2345"] = std::make_pair(std::string("/6/24!/4/1:0"), 60);
+    PositionSync::Merge(st, remote);
+    check("sync: Zotero's listing is the truth, even below a stale version",
+          st.books["ABCD2345"].remoteVersion == 60 &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "/6/24!/4/1:0");
+
+    st.canWrite = st.accessKnown = true;
+    PositionSync::SetPending(st, "WXYZ6789", "/6/8!/4/1:3");
+    SyncState back;
+    check("sync: the state file round-trips",
+          PositionSync::Parse(PositionSync::Serialize(st), back) &&
+              back.canWrite && back.accessKnown && back.books.size() == 2 &&
+              back.books["ABCD2345"].remoteVersion == 60 &&
+              back.books["ABCD2345"].seenVersion == 60 &&
+              back.books["WXYZ6789"].pending == "/6/8!/4/1:3");
+    std::string cutState = PositionSync::Serialize(st);
+    cutState.resize(cutState.size() - 4);
+    check("sync: a cut-off state file is refused",
+          !PositionSync::Parse(cutState, back) && back.books.empty() &&
+              !PositionSync::Parse("x\nEND\n", back));
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);
