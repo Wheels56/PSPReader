@@ -39,8 +39,9 @@ struct Status {
 
 // Reads zotero.txt and the cache and starts the thread. Call once.
 void Start();
-// Stops the thread, cancelling a download (at exit).
-void Stop();
+// Stops the thread, cancelling a download (at exit). False if it was
+// still busy after timeoutMs: then leave the network as it is.
+bool Stop(int timeoutMs = 5000);
 
 Status GetStatus();
 ZoteroShelf GetShelf();

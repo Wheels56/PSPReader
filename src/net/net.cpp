@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <algorithm>
 #include <map>
 
 #include <cstdio>
@@ -70,6 +71,22 @@ void UnloadNetModules() {
   UnloadNetModule(PSP_MODULE_NET_COMMON, PSP_NET_MODULE_COMMON, g_common);
 }
 bool g_curl = false;
+// Connections and TLS sessions kept between requests. A full TLS
+// handshake costs the PSP's CPU many seconds; reusing the connection (or
+// resuming the session when it was closed) avoids most of that. Requests
+// come from one thread at a time (the self-test runs before the Zotero
+// worker starts), so the share needs no lock callbacks.
+CURLSH *g_share = nullptr;
+
+void NewShare() {
+  if (g_share)
+    curl_share_cleanup(g_share);
+  g_share = curl_share_init();
+  if (g_share) {
+    curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+  }
+}
 bool g_connected = false;
 bool g_trace = false;
 const char *kCaFile = "cacert.pem";
@@ -131,8 +148,10 @@ bool Net::Init(std::string &err) {
     DebugLogger::Log("Net: %s: %d roots loaded (rc %d)", kCaFile, n, prc);
     mbedtls_x509_crt_free(&ca);
   }
-  if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK)
+  if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
     g_curl = true;
+    NewShare();
+  }
   DebugLogger::Log("Net: modules loaded");
   return true;
 }
@@ -195,22 +214,32 @@ bool Net::IsConnected() {
 }
 
 void Net::Disconnect() {
-  if (g_connected)
+  if (g_connected) {
     sceNetApctlDisconnect();
+    if (g_curl)
+      NewShare(); // its sockets died with the link
+  }
   g_connected = false;
 }
 
 void Net::Shutdown() {
   Disconnect();
   if (g_curl) {
+    if (g_share)
+      curl_share_cleanup(g_share);
+    g_share = nullptr;
     curl_global_cleanup();
     g_curl = false;
   }
   if (g_modules) {
+    DebugLogger::Log("Net: closing network stacks");
+    DebugLogger::Flush();
     sceNetApctlTerm();
     sceNetResolverTerm();
     sceNetInetTerm();
     sceNetTerm();
+    DebugLogger::Log("Net: unloading modules");
+    DebugLogger::Flush();
     UnloadNetModules();
     g_modules = false;
   }
@@ -389,6 +418,8 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
     char errbuf[CURL_ERROR_SIZE] = {0};
     r.headers.clear();
     curl_easy_setopt(c, CURLOPT_URL, target.c_str());
+    if (g_share)
+      curl_easy_setopt(c, CURLOPT_SHARE, g_share);
     if (sink.method) {
       curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, sink.method);
       curl_easy_setopt(c, CURLOPT_POSTFIELDS,
@@ -423,8 +454,23 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       curl_easy_setopt(c, CURLOPT_DEBUGFUNCTION, OnDebug);
       curl_easy_setopt(c, CURLOPT_DEBUGDATA, &r.trace);
     }
+    unsigned int t0 = sceKernelGetSystemTimeLow();
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r.status);
+    {
+      long newConns = 0;
+      curl_off_t bytes = 0;
+      curl_easy_getinfo(c, CURLINFO_NUM_CONNECTS, &newConns);
+      curl_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &bytes);
+      std::string path = target.substr(std::min(target.size(),
+                                                8 + HostOf(target).size()));
+      size_t q = path.find('?');
+      DebugLogger::Log("Http: %s %s -> %ld, %lld bytes, %u ms, %s",
+                       sink.method ? sink.method : "GET",
+                       path.substr(0, q).c_str(), r.status, (long long)bytes,
+                       (sceKernelGetSystemTimeLow() - t0) / 1000,
+                       newConns ? "new connection" : "reused connection");
+    }
     char *loc = nullptr;
     curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &loc);
     std::string next = loc ? loc : "";

@@ -1267,10 +1267,12 @@ int main(int argc, char *argv[]) {
     {
       PowerMode targetMode = POWER_MODE_BALANCED;
       bool idleNow = SDL_GetTicks() - lastInputTicks > 2000;
-      if (isScanning)
+      // Zotero's TLS work is CPU-bound on the PSP: full speed while it
+      // runs (it switches Wi-Fi off and goes quiet when done).
+      if (isScanning || zotero.Busy())
         targetMode = POWER_MODE_PERFORMANCE;
-      else if (idleNow && layoutState.complete && !zotero.Busy())
-        targetMode = POWER_MODE_SAVING; // not while Wi-Fi is working
+      else if (idleNow && layoutState.complete)
+        targetMode = POWER_MODE_SAVING;
       if (targetMode != currentPowerMode) {
         SetPowerMode(targetMode);
         currentPowerMode = targetMode;
@@ -2143,6 +2145,7 @@ int main(int argc, char *argv[]) {
   } // End while(running)
 
   DebugLogger::Log("App exiting, shutting down systems...");
+  DebugLogger::Flush();
   if (currentState != STATE_LIBRARY)
     recordProgress(reader.GetMetadata());
   SettingsManager::Get().Save();
@@ -2152,9 +2155,19 @@ int main(int argc, char *argv[]) {
     SDL_JoystickClose(joy);
   if (logoTex)
     SDL_DestroyTexture(logoTex);
-  ZoteroService::Stop();
+  // Each step is logged and flushed, so a hang shows where it was.
+  bool workerStopped = ZoteroService::Stop();
+  DebugLogger::Log("Exit: Zotero stopped: %s", workerStopped ? "yes" : "no");
+  DebugLogger::Flush();
   SDL_Quit();
-  Net::Shutdown();
+  DebugLogger::Log("Exit: SDL closed");
+  DebugLogger::Flush();
+  // Taking the network down under a worker that is still in a request
+  // can hang; the system's exit cleans up after it instead.
+  if (workerStopped)
+    Net::Shutdown();
+  DebugLogger::Log("Exit: network closed");
+  DebugLogger::Close();
   sceKernelExitGame();
   return 0;
 }

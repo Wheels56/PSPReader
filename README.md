@@ -194,7 +194,7 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
   - Progress is written once per reading pause, not on every page turn, to spare the Memory Stick.
 - **Power.**
   - The CPU runs at 333 MHz for heavy one-off work (scanning the library, opening a book), 222 MHz while you're pressing buttons, and drops to 66 MHz two seconds after you settle on a page, which is most of your reading time. The speed is chosen after the frame's button presses are read, so the work a press starts never runs at 66 MHz.
-  - The CPU stays at 222 MHz or above while Wi-Fi is working, and Wi-Fi is switched off as soon as nothing needs it.
+  - The CPU runs at 333 MHz while Zotero is working (secure connections are heavy work for the PSP), and Wi-Fi is switched off as soon as nothing needs it. Connections are reused between requests, so the slow part of a secure connection happens about once per session.
   - The main loop slows its polling when nothing is happening.
 - **TATE mode.** Rotation is handled with logical coordinates and a remapped D-pad, so every screen works sideways.
 

@@ -29,6 +29,7 @@ SDL_Thread *g_thread = nullptr;
 
 // All below are guarded by g_mu.
 bool g_quit = false;
+volatile bool g_workerDone = false; // set as the worker returns
 bool g_refreshWanted = false;
 bool g_screenOpen = false;
 bool g_cancelCurrent = false;
@@ -431,6 +432,7 @@ int Worker(void *) {
     g_st.current.clear();
   }
   SDL_UnlockMutex(g_mu);
+  g_workerDone = true;
   return 0;
 }
 
@@ -465,17 +467,28 @@ void ZoteroService::Start() {
   }
 }
 
-void ZoteroService::Stop() {
+bool ZoteroService::Stop(int timeoutMs) {
   if (!g_thread)
-    return;
+    return true;
   {
     Lock l;
     g_quit = true;
     g_cancelCurrent = true;
     SDL_CondSignal(g_cv);
   }
+  // A transfer notices the cancel within a second or so, but a TLS
+  // handshake step can keep the CPU for several seconds without checking:
+  // wait a while, and leave a worker that is still busy to the system's
+  // exit rather than hang the PSP.
+  for (int waited = 0; !g_workerDone && waited < timeoutMs; waited += 20)
+    SDL_Delay(20);
+  if (!g_workerDone) {
+    DebugLogger::Log("Zotero: worker still busy at exit");
+    return false;
+  }
   SDL_WaitThread(g_thread, nullptr);
   g_thread = nullptr;
+  return true;
 }
 
 Status ZoteroService::GetStatus() {
