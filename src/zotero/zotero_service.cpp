@@ -456,8 +456,12 @@ void ZoteroService::Start() {
   g_thread = SDL_CreateThreadWithStackSize(Worker, "zotero", 256 * 1024,
                                            nullptr);
   if (!g_thread) {
+    // Keep Zotero on the library screen, with the reason, rather than
+    // hiding it.
     DebugLogger::Log("Zotero: no worker thread: %s", SDL_GetError());
-    g_st.configured = false;
+    g_st.message = "Not enough memory to start Zotero";
+    g_st.messageIsError = true;
+    g_st.messageSerial++;
   }
 }
 

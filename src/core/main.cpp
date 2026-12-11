@@ -33,8 +33,10 @@
 // Without this the C heap takes every free byte when the app starts, and
 // the PSP has nothing left to load the Wi-Fi modules and their threads
 // into (0x800200D9, "memory block alloc failed"). The emulator does not
-// really load those modules, so it never shows the problem.
-PSP_HEAP_SIZE_KB(-4096);
+// really load those modules, so it never shows the problem. On a real
+// PSP about 3.5 MB of what is left goes to the system and SDL during
+// startup, so 4 MB was not enough.
+PSP_HEAP_SIZE_KB(-8192);
 
 // PSP Screen Dimensions
 #define SCREEN_WIDTH 480
