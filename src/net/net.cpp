@@ -9,6 +9,7 @@
 #include <pspnet_apctl.h>
 #include <pspnet_inet.h>
 #include <pspnet_resolver.h>
+#include <psprtc.h>
 #include <psputility.h>
 #include <psputility_modules.h>
 #include <psputility_netmodules.h>
@@ -244,6 +245,22 @@ void Net::Shutdown() {
     UnloadNetModules();
     g_modules = false;
   }
+}
+
+// time() from the C library returns 0 (1970-01-01) on a real PSP, so
+// mbedTLS, which checks certificate dates against it, rejected every
+// server as "not valid yet". This one reads the PSP's real-time clock,
+// which keeps UTC in microseconds since 0001-01-01. (The emulator's
+// time() was right, so only hardware showed the problem.)
+extern "C" time_t time(time_t *out) {
+  u64 tick = 0;
+  time_t now = 0;
+  const u64 kEpoch = 62135596800ULL * 1000000ULL; // 1970-01-01 in ticks
+  if (sceRtcGetCurrentTick(&tick) >= 0 && tick > kEpoch)
+    now = (time_t)((tick - kEpoch) / 1000000ULL);
+  if (out)
+    *out = now;
+  return now;
 }
 
 namespace {
