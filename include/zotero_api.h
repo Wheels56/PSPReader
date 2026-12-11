@@ -75,6 +75,13 @@ bool ParseItems(const std::string &json, std::vector<ZoteroItem> &out);
 bool ParseCollections(const std::string &json,
                       std::vector<ZoteroCollection> &out);
 
+// Drops attachments that are not in My Library: the API leaves out
+// trashed items, but not the attachments of a trashed parent. An
+// attachment stays if it is standalone or its parent is in `items` (all
+// top-level items, which the API already lists without the trash).
+void KeepInLibrary(const std::vector<ZoteroItem> &items,
+                   std::vector<ZoteroAttachment> &attachments);
+
 // Value of a response header, case-insensitive, from the raw header block.
 // "Total-Results" and "Last-Modified-Version" drive paging and caching.
 std::string Header(const std::string &rawHeaders, const char *name);

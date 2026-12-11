@@ -865,6 +865,16 @@ int main(int argc, char **argv) {
               co[0].numItems == 7 && co[0].parentKey.empty() &&
               co[1].parentKey == "C1");
 
+    // Attachments of a trashed parent are dropped (the parent is missing
+    // from the top-level items); standalone ones stay.
+    std::vector<ZoteroAttachment> lib(3);
+    lib[0].key = "A1"; lib[0].parentKey = "BK1";  // parent present
+    lib[1].key = "A2"; lib[1].parentKey = "GONE"; // parent in the trash
+    lib[2].key = "A3";                            // standalone
+    ZoteroApi::KeepInLibrary(it, lib);
+    check("zotero: attachments of trashed parents are dropped",
+          lib.size() == 2 && lib[0].key == "A1" && lib[1].key == "A3");
+
     std::string hdr = "HTTP/1.1 200 OK\r\nTotal-Results: 237\r\n"
                       "last-modified-version: 206\r\nX: y\r\n";
     check("zotero: headers are read case-insensitively",

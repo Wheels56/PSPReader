@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <strings.h>
 
 const char *const ZoteroApi::kBaseUrl = "https://api.zotero.org";
@@ -221,6 +222,18 @@ bool ZoteroApi::ParseCollections(const std::string &json,
       out.push_back(c);
   }
   return true;
+}
+
+void ZoteroApi::KeepInLibrary(const std::vector<ZoteroItem> &items,
+                              std::vector<ZoteroAttachment> &attachments) {
+  std::set<std::string> present;
+  for (const ZoteroItem &i : items)
+    present.insert(i.key);
+  std::vector<ZoteroAttachment> kept;
+  for (const ZoteroAttachment &a : attachments)
+    if (a.parentKey.empty() || present.count(a.parentKey))
+      kept.push_back(a);
+  attachments.swap(kept);
 }
 
 std::string ZoteroApi::Header(const std::string &raw, const char *name) {

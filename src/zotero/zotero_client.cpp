@@ -86,6 +86,7 @@ bool ZoteroClient::FetchLibrary(const ZoteroConfig &c, ZoteroLibrary &out,
   if (!FetchAll(c, ZoteroApi::AttachmentsUrl, ZoteroApi::ParseAttachments,
                 all, out.version, err))
     return false;
+  ZoteroApi::KeepInLibrary(out.items, all); // not the trash
   for (const ZoteroAttachment &a : all)
     if (a.IsEpub())
       out.epubs.push_back(a);
