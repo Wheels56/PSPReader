@@ -30,13 +30,15 @@
 #include <strings.h>
 #include <vector>
 
-// Without this the C heap takes every free byte when the app starts, and
-// the PSP has nothing left to load the Wi-Fi modules and their threads
-// into (0x800200D9, "memory block alloc failed"). The emulator does not
-// really load those modules, so it never shows the problem. On a real
-// PSP about 3.5 MB of what is left goes to the system and SDL during
-// startup, so 4 MB was not enough.
-PSP_HEAP_SIZE_KB(-8192);
+// How much user memory to leave outside the C heap, for the Wi-Fi modules
+// and the threads the app and the system create (0x800200D9, "memory
+// block alloc failed", when it runs out). With a negative heap size the
+// SDK's libcglue ignores the number itself and leaves the threshold below
+// free (512 KB if it is not set, which is too little), so the threshold
+// is what counts. The emulator does not really load the Wi-Fi modules, so
+// it never shows the problem.
+PSP_HEAP_SIZE_KB(-1);
+PSP_HEAP_THRESHOLD_SIZE_KB(4096);
 
 // PSP Screen Dimensions
 #define SCREEN_WIDTH 480
