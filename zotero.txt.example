@@ -1,0 +1,10 @@
+# PSPReader Zotero settings. Copy this file to zotero.txt next to EBOOT.PBP.
+# Create a read-only key at https://www.zotero.org/settings/keys
+# ("Allow library access" only) and copy your userID from the same page.
+
+key = PASTE_YOUR_API_KEY_HERE
+user = 1234567
+
+# Which saved network connection to use (1 = the first in
+# Settings > Network Settings).
+wifi = 1

@@ -12,6 +12,8 @@
 #include "settings_manager.h"
 #include "text_renderer.h"
 #include "zotero_client.h"
+#include "zotero_screen.h"
+#include "zotero_service.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <algorithm>
@@ -116,7 +118,7 @@ static bool isRotated = false;
 // App state
 // ---------------------------------------------------------------------------
 
-enum AppState { STATE_LIBRARY, STATE_READER, STATE_SETTINGS };
+enum AppState { STATE_LIBRARY, STATE_READER, STATE_SETTINGS, STATE_ZOTERO };
 static AppState currentState = STATE_LIBRARY;
 static AppState previousState = STATE_LIBRARY; // To return from settings
 
@@ -924,6 +926,8 @@ int main(int argc, char *argv[]) {
     printf("SDL_Init FAILED: %s\n", SDL_GetError());
     return 1;
   }
+  // Zotero downloads run on their own thread (only with zotero.txt).
+  ZoteroService::Start();
 
   SDL_Joystick *joy = nullptr;
   if (SDL_NumJoysticks() > 0) {
@@ -1019,11 +1023,76 @@ int main(int argc, char *argv[]) {
     renderer.ClearCache();
     library.ApplyProgress();
     libSelection = 0; // most recently read book is first
+    reader.Close(); // let go of the file (it may be removed from Zotero)
   };
+
+  // Opens a book in the reader, where it was left off.
+  auto openBook = [&](const std::string &path) -> bool {
+    if (reader.Open(path.c_str())) {
+      currentState = STATE_READER;
+      currentBookPath = path;
+      currentChapter = -1;
+      showNavMenu = false;
+      layoutState.complete = true;
+      layoutState.chapterIndex = -1;
+      totalLines = 0;
+      pageStarts.clear();
+      currentPageIdx = 0;
+      computeBookWeights(reader.GetMetadata());
+
+      const char *lang = reader.GetMetadata().language;
+      if (lang &&
+          (strncmp(lang, "zh", 2) == 0 || strncmp(lang, "ja", 2) == 0 ||
+           strncmp(lang, "ko", 2) == 0)) {
+        renderer.SetFontMode(FontMode::FALLBACK_ONLY);
+        DebugLogger::Log("Language: %s -> Mode: FALLBACK_ONLY", lang);
+      } else {
+        // The reading font draws the text; letters it lacks (Hebrew,
+        // Greek, transliteration, CJK) come from the script fonts.
+        renderer.SetFontMode(FontMode::SMART);
+        DebugLogger::Log("Language: %s -> Mode: SMART",
+                         lang ? lang : "none");
+      }
+      if (!hyphenator.LoadForLanguage(lang))
+        DebugLogger::Log("No hyphenation patterns for '%s'",
+                         lang ? lang : "");
+      applyFontFamily();
+      renderer.LoadFont(readerFontScale);
+      renderer.SetTheme(settings.theme);
+      renderer.ClearCache();
+      geoDirty = true;
+
+      if (!renderer.IsValid()) {
+        DebugLogger::Log("ERROR: Fonts failed to load!");
+      }
+
+      // Resume where this book was left off (like Kindle/Apple
+      // Books); brand new books open on their cover.
+      const BookRecord *rec = SettingsManager::Get().FindRecord(path);
+      if (rec && rec->chapter >= 0) {
+        goToPosition(rec->chapter, rec->word, reader, renderer,
+                     htmlExtractor);
+        showToast("Resumed where you left off");
+      } else {
+        coverRenderer.ShowCover(sdlRenderer, reader, 2000);
+        input.Update(); // drop the key that skipped the cover
+      }
+      SettingsManager::Get().TouchBook(path);
+      recordProgress(reader.GetMetadata());
+    } else {
+      showToast("Could not open this book");
+      return false;
+    }
+    return true;
+  };
+
+  ZoteroScreen zoteroScreen;
+  int seenFilesSerial = -1;
 
   while (running) {
     frameCount++;
     input.Update();
+    ZoteroService::Status zotero = ZoteroService::GetStatus();
 
     // --- Power Management Logic ---
     PowerMode targetMode = POWER_MODE_BALANCED;
@@ -1032,8 +1101,8 @@ int main(int argc, char *argv[]) {
 
     if (isScanning) {
       targetMode = POWER_MODE_PERFORMANCE;
-    } else if (isIdle && layoutState.complete) {
-      targetMode = POWER_MODE_SAVING;
+    } else if (isIdle && layoutState.complete && !zotero.Busy()) {
+      targetMode = POWER_MODE_SAVING; // not while Wi-Fi is working
     }
 
     if (targetMode != currentPowerMode) {
@@ -1087,6 +1156,21 @@ int main(int argc, char *argv[]) {
 
     const ThemeColors &themeColors = renderer.GetThemeColors();
 
+    // A Zotero download finished or a book was removed: update the shelf
+    // (not while reading; the shelf catches up on the way back).
+    if (!isScanning && currentState != STATE_READER) {
+      if (seenFilesSerial < 0) {
+        seenFilesSerial = zotero.filesSerial;
+      } else if (zotero.filesSerial != seenFilesSerial) {
+        seenFilesSerial = zotero.filesSerial;
+        library.ScanDirectory("books");
+        library.ApplyProgress();
+        int count = (int)library.GetBooks().size();
+        if (libSelection >= count)
+          libSelection = count > 0 ? count - 1 : 0;
+      }
+    }
+
     if (currentState == STATE_LIBRARY) {
       if (isScanning) {
         uint32_t splashStart = SDL_GetTicks();
@@ -1125,63 +1209,14 @@ int main(int argc, char *argv[]) {
         if (libSelection >= (int)books.size())
           libSelection = (int)books.size() - 1;
 
-        if (input.CrossPressed()) {
-          std::string path = books[libSelection].filename;
-          if (reader.Open(path.c_str())) {
-            currentState = STATE_READER;
-            currentBookPath = path;
-            currentChapter = -1;
-            showNavMenu = false;
-            layoutState.complete = true;
-            layoutState.chapterIndex = -1;
-            totalLines = 0;
-            pageStarts.clear();
-            currentPageIdx = 0;
-            computeBookWeights(reader.GetMetadata());
+        if (input.CrossPressed())
+          openBook(books[libSelection].filename);
+      }
 
-            const char *lang = reader.GetMetadata().language;
-            if (lang &&
-                (strncmp(lang, "zh", 2) == 0 || strncmp(lang, "ja", 2) == 0 ||
-                 strncmp(lang, "ko", 2) == 0)) {
-              renderer.SetFontMode(FontMode::FALLBACK_ONLY);
-              DebugLogger::Log("Language: %s -> Mode: FALLBACK_ONLY", lang);
-            } else {
-              // The reading font draws the text; letters it lacks (Hebrew,
-              // Greek, transliteration, CJK) come from the script fonts.
-              renderer.SetFontMode(FontMode::SMART);
-              DebugLogger::Log("Language: %s -> Mode: SMART",
-                               lang ? lang : "none");
-            }
-            if (!hyphenator.LoadForLanguage(lang))
-              DebugLogger::Log("No hyphenation patterns for '%s'",
-                               lang ? lang : "");
-            applyFontFamily();
-            renderer.LoadFont(readerFontScale);
-            renderer.SetTheme(settings.theme);
-            renderer.ClearCache();
-            geoDirty = true;
-
-            if (!renderer.IsValid()) {
-              DebugLogger::Log("ERROR: Fonts failed to load!");
-            }
-
-            // Resume where this book was left off (like Kindle/Apple
-            // Books); brand new books open on their cover.
-            const BookRecord *rec = SettingsManager::Get().FindRecord(path);
-            if (rec && rec->chapter >= 0) {
-              goToPosition(rec->chapter, rec->word, reader, renderer,
-                           htmlExtractor);
-              showToast("Resumed where you left off");
-            } else {
-              coverRenderer.ShowCover(sdlRenderer, reader, 2000);
-              input.Update(); // drop the key that skipped the cover
-            }
-            SettingsManager::Get().TouchBook(path);
-            recordProgress(reader.GetMetadata());
-          } else {
-            showToast("Could not open this book");
-          }
-        }
+      if (input.TrianglePressed() && zotero.configured) {
+        currentState = STATE_ZOTERO;
+        zoteroScreen.Enter();
+        continue;
       }
 
       // --- LIBRARY RENDER ---
@@ -1213,9 +1248,20 @@ int main(int argc, char *argv[]) {
       renderer.RenderText(statusBuf, 440 - sw, 14, 0xFF888888,
                           TextStyle::SMALL);
 
-      char countBuf[32];
-      snprintf(countBuf, 32, "%d BOOK%s", (int)books.size(),
+      char countBuf[48];
+      snprintf(countBuf, sizeof countBuf, "%d BOOK%s", (int)books.size(),
                books.size() == 1 ? "" : "S");
+      if (zotero.phase == ZoteroService::DOWNLOADING && zotero.total > 0)
+        snprintf(countBuf, sizeof countBuf, "DOWNLOADING %d%%",
+                 (int)std::min(99LL, zotero.done * 100 / zotero.total));
+      if (zotero.configured) {
+        // Triangle opens Zotero
+        int lw = renderer.MeasureTextWidth("Library", TextStyle::SMALL,
+                                           FACE_BOLD);
+        DrawPadButton(sdlRenderer, PAD_TRIANGLE, 40 + lw + 14, 18);
+        renderer.RenderText("Zotero", 40 + lw + 30, 14, 0xFF888888,
+                            TextStyle::SMALL);
+      }
       int cw = renderer.MeasureTextWidth(countBuf, TextStyle::SMALL);
       renderer.RenderText(countBuf, 240 - cw / 2, 14, 0xFF888888,
                           TextStyle::SMALL);
@@ -1224,7 +1270,9 @@ int main(int argc, char *argv[]) {
         int textY = drawLogo(112) ? 190 : 100;
         renderer.RenderTextCentered("Your shelf is empty", textY, 0xFFDDDDDD);
         renderer.RenderTextCentered(
-            "Copy .epub files to the books/ folder next to EBOOT.PBP",
+            zotero.configured
+                ? "Press Triangle to download books from your Zotero library"
+                : "Copy .epub files to the books/ folder next to EBOOT.PBP",
             textY + 30, 0xFF888888, TextStyle::SMALL);
       } else {
         int startX = 40;
@@ -1347,6 +1395,26 @@ int main(int argc, char *argv[]) {
         }
       }
 
+      if (toastText[0] && SDL_GetTicks() < toastUntil) {
+        int tw = renderer.MeasureTextWidth(toastText, TextStyle::SMALL);
+        SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 200);
+        SDL_Rect bg = {(480 - tw) / 2 - 10, 112, tw + 20, 24};
+        SDL_RenderFillRect(sdlRenderer, &bg);
+        renderer.RenderText(toastText, (480 - tw) / 2, 115, 0xFFFFFFFF,
+                            TextStyle::SMALL);
+      }
+    } else if (currentState == STATE_ZOTERO) {
+      ZoteroScreen::Action act = zoteroScreen.Update(input);
+      if (act.kind == ZoteroScreen::Action::BACK) {
+        zoteroScreen.Leave();
+        currentState = STATE_LIBRARY;
+        continue;
+      }
+      if (act.kind == ZoteroScreen::Action::OPEN && openBook(act.path)) {
+        zoteroScreen.Leave();
+        continue;
+      }
+      zoteroScreen.Render(sdlRenderer, renderer, frameCount);
       if (toastText[0] && SDL_GetTicks() < toastUntil) {
         int tw = renderer.MeasureTextWidth(toastText, TextStyle::SMALL);
         SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 200);
@@ -1938,6 +2006,7 @@ int main(int argc, char *argv[]) {
     SDL_JoystickClose(joy);
   if (logoTex)
     SDL_DestroyTexture(logoTex);
+  ZoteroService::Stop();
   SDL_Quit();
   Net::Shutdown();
   sceKernelExitGame();

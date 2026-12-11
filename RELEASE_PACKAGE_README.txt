@@ -10,6 +10,11 @@ Install:
 Your own fonts: copy .ttf/.otf files into PSPReader/fonts/custom/, restart,
 then pick them in Settings -> Font (see fonts/custom/README.txt).
 
+Zotero over Wi-Fi: copy `zotero.txt.example` to `PSPReader/zotero.txt`, add a
+read-only API key and your userID from zotero.org/settings/keys, and keep
+`cacert.pem` next to `EBOOT.PBP`. Then press Triangle in the library to
+browse your Zotero EPUBs and download them one at a time.
+
 Reader controls:
 
 - Right / R: next page. Left / L: previous page.
@@ -30,6 +35,9 @@ Included:
 - `PSPReader/assets/logo_small.png`: splash logo
 - `PSPReader/fonts/custom/README.txt`: how to add your own fonts
 - `PSPReader/hyph/*.pat`: hyphenation patterns (see hyph/LICENSES.txt)
+- `PSPReader/cacert.pem`: root certificates for HTTPS (Mozilla CA list, MPL 2.0)
+- `PSPReader/zotero.txt.example`: Zotero settings template
+- libcurl (curl license) and Mbed TLS (Apache 2.0) are built into EBOOT.PBP
 
 Upgrading from PSP-BookReader 1.x: move `books/`, `config.bin` and `progress.bin`
 from `PSP/GAME/PSP-BookReader` into `PSP/GAME/PSPReader`.

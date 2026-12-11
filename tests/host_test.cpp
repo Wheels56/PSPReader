@@ -21,6 +21,7 @@
 //   13. custom font catalog
 //   14. script runs (Hebrew, Greek, Fraktur fallback fonts)
 //   15. JSON reader (also fuzzed)
+//   17. Zotero shelf: titles, filters, the cache file (also fuzzed)
 //   16. Zotero API: config, URLs, response parsing
 
 #include "html_text_extractor.h"
@@ -31,6 +32,7 @@
 #include "script_runs.h"
 #include "json_lite.h"
 #include "zotero_api.h"
+#include "zotero_shelf.h"
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -250,6 +252,37 @@ static void fuzz(int iters) {
     Json::Parse(t.data(), t.size(), v);
     std::vector<ZoteroAttachment> atts;
     ZoteroApi::ParseAttachments(t, atts);
+  }
+  // The shelf cache: mutate a valid file byte by byte.
+  ZoteroShelf base;
+  base.version = 7;
+  ZoteroCollection col;
+  col.key = "COLL0001";
+  col.name = "Set";
+  base.collections.push_back(col);
+  for (int i = 0; i < 3; i++) {
+    ZoteroBook b;
+    b.key = "BOOK000" + std::to_string(i);
+    b.title = "Title " + std::to_string(i);
+    b.collections.push_back("COLL0001");
+    base.books.push_back(b);
+  }
+  std::string good = Shelf::Serialize(base);
+  for (int it = 0; it < iters; it++) {
+    std::string t = good;
+    for (int k = 0; k < 1 + it % 4; k++) {
+      seed = seed * 1103515245 + 12345;
+      int pos = (seed >> 16) % (t.size() + 1);
+      char ch = "\t\n,-0A\xC3 B9"[(seed >> 8) % 10];
+      if (pos < (int)t.size())
+        t[pos] = ch;
+    }
+    seed = seed * 1103515245 + 12345;
+    t.resize((seed >> 16) % (t.size() + 1));
+    ZoteroShelf s;
+    if (Shelf::Parse(t, s))
+      for (int c = -1; c < (int)s.collections.size(); c++)
+        Shelf::Filter(s, c);
   }
   DebugLogger::quiet = false;
   printf("fuzz done: %d iterations\n", iters);
@@ -882,6 +915,81 @@ int main(int argc, char **argv) {
               ZoteroApi::HeaderInt(hdr, "Last-Modified-Version", 0) == 206 &&
               ZoteroApi::HeaderInt(hdr, "Missing", -1) == -1 &&
               ZoteroApi::Header(hdr, "X") == "y");
+  }
+
+  // 17. Zotero shelf
+  {
+    std::string t, c, y;
+    Shelf::FromFilename("Austen - 2002 - Pride and Prejudice.epub", t, c, y);
+    check("shelf: title from a Zotero file name",
+          t == "Pride and Prejudice" && c == "Austen" && y == "2002");
+    Shelf::FromFilename("books/Smith - A Tale - Part 2.EPUB", t, c, y);
+    check("shelf: file name without a year",
+          t == "A Tale - Part 2" && c == "Smith" && y.empty());
+    Shelf::FromFilename("plain.epub", t, c, y);
+    check("shelf: plain file name", t == "plain" && c.empty() && y.empty());
+    check("shelf: years", Shelf::Year("2013-05-01") == "2013" &&
+                              Shelf::Year("May 1992") == "1992" &&
+                              Shelf::Year("12345") == "" &&
+                              Shelf::Year("") == "");
+    check("shelf: local paths",
+          Shelf::LocalPath("ABCD2345") == "books/zotero-ABCD2345.epub" &&
+              Shelf::KeyFromPath("books/zotero-ABCD2345.epub") == "ABCD2345" &&
+              Shelf::KeyFromPath("books/zotero-.epub") == "" &&
+              Shelf::KeyFromPath("books/zotero-a b.epub") == "" &&
+              Shelf::KeyFromPath("books/other.epub") == "");
+    check("shelf: sizes", Shelf::FormatSize(-1) == "" &&
+                              Shelf::FormatSize(1) == "1 KB" &&
+                              Shelf::FormatSize(222505) == "218 KB" &&
+                              Shelf::FormatSize(61808297) == "58.9 MB");
+
+    std::vector<ZoteroCollection> cols(2);
+    cols[0].key = "COLLZZZ1"; cols[0].name = "Zeta";
+    cols[1].key = "COLLAAA1"; cols[1].name = "Alpha";
+    std::vector<ZoteroItem> items(2);
+    items[0].key = "ITEM0001"; items[0].title = "The Zebra Book";
+    items[0].creators = "Ng"; items[0].date = "2001-02-03";
+    items[0].collections.push_back("COLLAAA1");
+    items[1].key = "ITEM0002"; items[1].title = "Middle";
+    std::vector<ZoteroAttachment> epubs(3);
+    epubs[0].key = "ATT00001"; epubs[0].parentKey = "ITEM0001";
+    epubs[0].md5 = "x"; epubs[0].size = 10;
+    epubs[1].key = "ATT00002"; epubs[1].parentKey = "ITEM0002";
+    epubs[2].key = "ATT00003";
+    epubs[2].filename = "Lee - 1999 - An Apple.epub";
+    ZoteroShelf sh = Shelf::Build(cols, items, epubs, 42);
+    check("shelf: books sorted by title, ignoring articles",
+          sh.books.size() == 3 && sh.books[0].title == "An Apple" &&
+              sh.books[1].title == "Middle" &&
+              sh.books[2].title == "The Zebra Book");
+    check("shelf: details come from the parent item",
+          sh.books[2].creators == "Ng" && sh.books[2].year == "2001" &&
+              sh.books[2].Uploaded() && !sh.books[1].Uploaded() &&
+              sh.books[0].creators == "Lee");
+    check("shelf: collections sorted by name",
+          sh.collections[0].name == "Alpha" && sh.version == 42);
+    std::vector<int> f = Shelf::Filter(sh, 0);
+    check("shelf: collection filter",
+          f.size() == 1 && sh.books[f[0]].key == "ATT00001" &&
+              Shelf::Filter(sh, -1).size() == 3 &&
+              Shelf::Filter(sh, 99).size() == 3);
+
+    sh.books[0].title = "Tab\there\nnewline";
+    ZoteroShelf back;
+    bool ok = Shelf::Parse(Shelf::Serialize(sh), back);
+    check("shelf: the cache round-trips",
+          ok && back.version == 42 && back.books.size() == 3 &&
+              back.collections.size() == 2 &&
+              back.books[0].title == "Tab here newline" &&
+              back.books[2].collections.size() == 1 &&
+              back.books[2].size == 10 && back.books[2].md5 == "x" &&
+              back.books[1].size == -1);
+    std::string cut = Shelf::Serialize(sh);
+    cut.resize(cut.size() - 4); // no END line
+    check("shelf: a cut-off cache is rejected",
+          !Shelf::Parse(cut, back) && back.books.empty());
+    check("shelf: other files are rejected",
+          !Shelf::Parse("", back) && !Shelf::Parse("hello\nEND\n", back));
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);
