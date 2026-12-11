@@ -10,6 +10,7 @@
 #include <pspnet_inet.h>
 #include <pspnet_resolver.h>
 #include <psputility.h>
+#include <psputility_modules.h>
 #include <psputility_netmodules.h>
 
 #include <arpa/inet.h>
@@ -25,6 +26,49 @@
 
 namespace {
 bool g_modules = false; // net modules loaded and stacks initialised
+// Which net modules this app loaded itself (and so must unload); a
+// module someone else loaded, such as a CFW plugin, is left alone.
+enum Loader { NOT_OURS, NEW_API, OLD_API };
+Loader g_common = NOT_OURS, g_inet = NOT_OURS;
+
+const int kModuleAlreadyLoaded = (int)0x80111102;    // sceUtilityLoadModule
+const int kNetModuleAlreadyLoaded = (int)0x80110802; // sceUtilityLoadNetModule
+
+// Loads one net module, preferring the loader of firmware 2.70 and later
+// and falling back to the old one. Already loaded counts as success.
+int LoadNetModule(int module, int oldId, Loader &how) {
+  how = NOT_OURS;
+  int rc = sceUtilityLoadModule(module);
+  if (rc >= 0) {
+    how = NEW_API;
+    return 0;
+  }
+  if (rc == kModuleAlreadyLoaded)
+    return 0;
+  int rc2 = sceUtilityLoadNetModule(oldId);
+  if (rc2 >= 0) {
+    how = OLD_API;
+    return 0;
+  }
+  if (rc2 == kNetModuleAlreadyLoaded)
+    return 0;
+  DebugLogger::Log("Net: module 0x%X: new loader 0x%08X, old 0x%08X", module,
+                   rc, rc2);
+  return rc;
+}
+
+void UnloadNetModule(int module, int oldId, Loader &how) {
+  if (how == NEW_API)
+    sceUtilityUnloadModule(module);
+  else if (how == OLD_API)
+    sceUtilityUnloadNetModule(oldId);
+  how = NOT_OURS;
+}
+
+void UnloadNetModules() {
+  UnloadNetModule(PSP_MODULE_NET_INET, PSP_NET_MODULE_INET, g_inet);
+  UnloadNetModule(PSP_MODULE_NET_COMMON, PSP_NET_MODULE_COMMON, g_common);
+}
 bool g_curl = false;
 bool g_connected = false;
 bool g_trace = false;
@@ -36,16 +80,33 @@ bool Net::Init(std::string &err) {
   if (g_modules)
     return true;
   int rc;
-  if ((rc = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0 ||
-      (rc = sceUtilityLoadNetModule(PSP_NET_MODULE_INET)) < 0) {
+  if ((rc = LoadNetModule(PSP_MODULE_NET_COMMON, PSP_NET_MODULE_COMMON,
+                          g_common)) < 0 ||
+      (rc = LoadNetModule(PSP_MODULE_NET_INET, PSP_NET_MODULE_INET,
+                          g_inet)) < 0) {
+    UnloadNetModules(); // so the next try starts clean
     char b[64];
     snprintf(b, sizeof b, "network modules failed (0x%08X)", rc);
     err = b;
     return false;
   }
-  if ((rc = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0 ||
-      (rc = sceNetInetInit()) < 0 || (rc = sceNetResolverInit()) < 0 ||
-      (rc = sceNetApctlInit(0x8000, 48)) < 0) {
+  // Bring the stacks up in order; on a failure, take down the ones that
+  // came up, so a later try does not trip over them.
+  int up = 0;
+  if ((rc = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) >= 0 &&
+      ++up && (rc = sceNetInetInit()) >= 0 && ++up &&
+      (rc = sceNetResolverInit()) >= 0 && ++up &&
+      (rc = sceNetApctlInit(0x8000, 48)) >= 0)
+    up = 4;
+  if (up < 4) {
+    DebugLogger::Log("Net: stack %d failed (0x%08X)", up, rc);
+    if (up > 2)
+      sceNetResolverTerm();
+    if (up > 1)
+      sceNetInetTerm();
+    if (up > 0)
+      sceNetTerm();
+    UnloadNetModules();
     char b[64];
     snprintf(b, sizeof b, "network init failed (0x%08X)", rc);
     err = b;
@@ -143,8 +204,7 @@ void Net::Shutdown() {
     sceNetResolverTerm();
     sceNetInetTerm();
     sceNetTerm();
-    sceUtilityUnloadNetModule(PSP_NET_MODULE_INET);
-    sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+    UnloadNetModules();
     g_modules = false;
   }
 }
