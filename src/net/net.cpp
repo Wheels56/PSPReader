@@ -22,6 +22,7 @@
 #include <map>
 
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <strings.h>
 
@@ -246,6 +247,25 @@ void Net::Shutdown() {
 }
 
 namespace {
+
+// The date this build was made (from __DATE__, "Mmm dd yyyy"), as
+// yyyymmdd: a PSP clock before it is certainly wrong.
+int BuildDate() {
+  static const char *kMonths = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  const char *d = __DATE__;
+  const char *m = strstr(kMonths, std::string(d, 3).c_str());
+  int month = m ? (int)(m - kMonths) / 3 + 1 : 1;
+  return atoi(d + 7) * 10000 + month * 100 + atoi(d + 4);
+}
+
+// The PSP clock as yyyymmdd (UTC), the time certificates are checked at.
+int ClockDate() {
+  time_t now = time(nullptr);
+  struct tm t;
+  if (!gmtime_r(&now, &t))
+    return 0;
+  return (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+}
 
 struct Sink {
   std::string *body = nullptr;
@@ -496,8 +516,22 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       r.error = curl_easy_strerror(rc);
       if (errbuf[0] && r.error.find(errbuf) == std::string::npos)
         r.error += std::string(" (") + errbuf + ")";
-      DebugLogger::Log("Http: %s -> curl %d: %s", HostOf(target).c_str(),
-                       (int)rc, r.error.c_str());
+      DebugLogger::Log("Http: %s -> curl %d: %s [%s]", HostOf(target).c_str(),
+                       (int)rc, r.error.c_str(), errbuf);
+      if (rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT) {
+        // Certificates are only valid between two dates, so a PSP whose
+        // clock was reset (a flat battery) rejects every server.
+        int clock = ClockDate(), built = BuildDate();
+        DebugLogger::Log("Net: PSP clock %08d, build %08d", clock, built);
+        if (clock < built) {
+          char b[128];
+          snprintf(b, sizeof b,
+                   "your PSP's date is %04d-%02d-%02d: set it in Settings > "
+                   "System Settings > Date & Time",
+                   clock / 10000, clock / 100 % 100, clock % 100);
+          r.error = b;
+        }
+      }
       return false;
     }
     if (r.status >= 300 && r.status < 400 && !next.empty()) {
