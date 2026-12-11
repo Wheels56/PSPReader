@@ -107,6 +107,12 @@ std::string ZoteroApi::FileUrl(const ZoteroConfig &c,
          "/file";
 }
 
+std::string ZoteroApi::FulltextUrl(const ZoteroConfig &c,
+                                   const std::string &itemKey) {
+  return std::string(kBaseUrl) + "/users/" + c.userId + "/items/" + itemKey +
+         "/fulltext";
+}
+
 std::vector<std::string> ZoteroApi::Headers(const ZoteroConfig &c) {
   std::vector<std::string> h;
   h.push_back("Zotero-API-Version: 3");

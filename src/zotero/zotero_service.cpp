@@ -154,6 +154,10 @@ void DoRefresh() {
   }
   ZoteroShelf s = Shelf::Build(lib.collections, lib.items, lib.epubs,
                                lib.version);
+  {
+    Lock l;
+    Shelf::CarryFormats(g_shelf, s); // already checked, unchanged
+  }
   WriteCache(s, CachePath());
   DebugLogger::Log("Zotero: listed %d EPUBs (library version %d)",
                    (int)s.books.size(), s.version);
@@ -164,6 +168,61 @@ void DoRefresh() {
   g_lastListed = SDL_GetTicks();
   if (g_st.messageIsError)
     SetMessage("", false);
+}
+
+// Finds which books are only page images (scans), from the text Zotero
+// indexed. Reads at most a few KB per book: a longer reply already shows
+// there is text. Only books that are new or changed are checked.
+void CheckFormats() {
+  ZoteroConfig cfg;
+  std::vector<ZoteroBook> todo;
+  {
+    Lock l;
+    cfg = g_cfg;
+    for (const ZoteroBook &b : g_shelf.books)
+      if (b.Uploaded() && b.formatVersion != b.version)
+        todo.push_back(b);
+  }
+  bool changed = false;
+  for (const ZoteroBook &b : todo) {
+    {
+      Lock l;
+      if (g_quit || !g_st.queue.empty() || g_refreshWanted)
+        break; // downloads come first; the rest is checked next time
+    }
+    Http::Response r;
+    bool ok = Http::Get(ZoteroApi::FulltextUrl(cfg, b.key),
+                        ZoteroApi::Headers(cfg), r,
+                        Shelf::FulltextLimit(b.size));
+    EpubFormat f = FORMAT_UNKNOWN;
+    if (!ok && r.tooLarge)
+      f = FORMAT_TEXT;
+    else if (ok && r.status == 200)
+      f = Shelf::ClassifyFulltext(r.body, b.size);
+    else if (r.status != 404) // 404: Zotero has not indexed it (yet)
+      DebugLogger::Log("Zotero: text check of %s failed: %s", b.key.c_str(),
+                       r.error.empty() ? "HTTP error" : r.error.c_str());
+    if (f == FORMAT_UNKNOWN)
+      continue; // try again next time
+    DebugLogger::Log("Zotero: %s is %s", b.key.c_str(),
+                     f == FORMAT_IMAGES ? "page images" : "text");
+    Lock l;
+    for (ZoteroBook &s : g_shelf.books)
+      if (s.key == b.key && s.version == b.version) {
+        s.format = f;
+        s.formatVersion = b.version;
+        changed = true;
+      }
+    g_st.shelfSerial++;
+  }
+  if (changed) {
+    ZoteroShelf copy;
+    {
+      Lock l;
+      copy = g_shelf;
+    }
+    WriteCache(copy, CachePath());
+  }
 }
 
 void DoDownload(const std::string &key) {
@@ -184,6 +243,8 @@ void DoDownload(const std::string &key) {
     err = "This book is no longer in your Zotero library";
   else if (!book.Uploaded())
     err = "Not uploaded to Zotero storage yet";
+  else if (book.ImagesOnly())
+    err = "Incompatible EPUB Format";
   if (err.empty() && book.size > 0) {
     long long free = FreeSpace();
     if (free >= 0 && free < book.size + 1024 * 1024)
@@ -245,6 +306,7 @@ int Worker(void *) {
       g_refreshWanted = false;
       SDL_UnlockMutex(g_mu);
       DoRefresh();
+      CheckFormats();
       SDL_LockMutex(g_mu);
       continue;
     }

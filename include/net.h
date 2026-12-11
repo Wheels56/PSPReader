@@ -31,6 +31,7 @@ struct Response {
   std::string headers; // raw header lines of the final response
   std::string body;    // Get only
   std::string error;   // curl's message when the request itself failed
+  bool tooLarge = false; // Get: the body passed maxBytes (and was cut off)
   std::string trace;   // curl's verbose log, when SetTrace(true)
 };
 

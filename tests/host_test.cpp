@@ -984,6 +984,44 @@ int main(int argc, char **argv) {
               back.books[2].collections.size() == 1 &&
               back.books[2].size == 10 && back.books[2].md5 == "x" &&
               back.books[1].size == -1);
+    // Page-image EPUBs: under one character of text per KB of file.
+    const long long big = 61808297; // a 59 MB scan
+    check("shelf: a scan with a title page only is page images",
+          Shelf::ClassifyFulltext("{\"content\":\"Numbers\",\"indexedChars\":580,"
+                                  "\"totalChars\":580}", big) == FORMAT_IMAGES);
+    check("shelf: a book with text is text",
+          Shelf::ClassifyFulltext("{\"content\":\"x\",\"totalChars\":568606}",
+                                  1716194) == FORMAT_TEXT);
+    check("shelf: content counts when totalChars is missing",
+          Shelf::ClassifyFulltext("{\"content\":\"" + std::string(2000, 'a') + "\"}",
+                                  1716194) == FORMAT_TEXT &&
+              Shelf::ClassifyFulltext("{\"content\":\"abc\"}", 1716194) ==
+                  FORMAT_IMAGES);
+    check("shelf: unreadable replies are unknown",
+          Shelf::ClassifyFulltext("", big) == FORMAT_UNKNOWN &&
+              Shelf::ClassifyFulltext("[1]", big) == FORMAT_UNKNOWN &&
+              Shelf::ClassifyFulltext("{\"x\":1}", big) == FORMAT_UNKNOWN);
+    check("shelf: the reply limit covers the threshold",
+          Shelf::FulltextLimit(big) > (size_t)Shelf::MinTextChars(big) &&
+              Shelf::MinTextChars(0) == 64 && Shelf::MinTextChars(-1) == 64);
+
+    ZoteroShelf older = sh, newer = sh;
+    older.books[2].format = FORMAT_IMAGES;
+    older.books[2].formatVersion = older.books[2].version;
+    older.books[1].format = FORMAT_TEXT;
+    older.books[1].formatVersion = older.books[1].version;
+    newer.books[1].version += 1; // the file changed: check it again
+    Shelf::CarryFormats(older, newer);
+    check("shelf: formats carry over only for unchanged files",
+          newer.books[2].ImagesOnly() && newer.books[1].format == FORMAT_UNKNOWN &&
+              newer.books[0].format == FORMAT_UNKNOWN);
+    ZoteroShelf back2;
+    check("shelf: the cache keeps formats",
+          Shelf::Parse(Shelf::Serialize(older), back2) &&
+              back2.books[2].ImagesOnly() &&
+              back2.books[2].formatVersion == older.books[2].version &&
+              back2.books[0].formatVersion == -1);
+
     std::string cut = Shelf::Serialize(sh);
     cut.resize(cut.size() - 4); // no END line
     check("shelf: a cut-off cache is rejected",

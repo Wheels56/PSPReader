@@ -65,6 +65,9 @@ std::string AttachmentsUrl(const ZoteroConfig &c, int start, int limit);
 std::string TopItemsUrl(const ZoteroConfig &c, int start, int limit);
 std::string CollectionsUrl(const ZoteroConfig &c, int start, int limit);
 std::string FileUrl(const ZoteroConfig &c, const std::string &itemKey);
+// The text Zotero indexed from an attachment (JSON with "content" and
+// "totalChars"); 404 when it has none.
+std::string FulltextUrl(const ZoteroConfig &c, const std::string &itemKey);
 // The request headers every call sends (API version and key).
 std::vector<std::string> Headers(const ZoteroConfig &c);
 

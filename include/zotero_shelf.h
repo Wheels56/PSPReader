@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+// Whether an EPUB has real text, judged from the text Zotero indexed:
+// scanned books are page images with next to no text.
+enum EpubFormat { FORMAT_UNKNOWN = 0, FORMAT_TEXT = 1, FORMAT_IMAGES = 2 };
+
 struct ZoteroBook {
   std::string key;      // attachment key: what is downloaded
   std::string title;
@@ -18,7 +22,10 @@ struct ZoteroBook {
   std::string md5;      // empty: the file is not in Zotero storage yet
   long long size = -1;  // bytes, -1 if unknown
   int version = 0;
+  EpubFormat format = FORMAT_UNKNOWN;
+  int formatVersion = -1; // the version `format` was found for
   bool Uploaded() const { return !md5.empty(); }
+  bool ImagesOnly() const { return format == FORMAT_IMAGES; }
 };
 
 struct ZoteroShelf {
@@ -50,6 +57,17 @@ std::string KeyFromPath(const std::string &path);
 // The books shown for a collection filter (-1 for all books): indices
 // into shelf.books.
 std::vector<int> Filter(const ZoteroShelf &shelf, int collection);
+
+// An EPUB with fewer characters of text than this is page images: less
+// than one character per KB of file.
+long long MinTextChars(long long size);
+// The most bytes of Zotero's full-text reply worth reading: a reply
+// longer than this already proves the book has text.
+size_t FulltextLimit(long long size);
+// Judges a full-text reply (FulltextUrl). UNKNOWN if it is not readable.
+EpubFormat ClassifyFulltext(const std::string &json, long long size);
+// Keeps formats already found for books whose file has not changed.
+void CarryFormats(const ZoteroShelf &old, ZoteroShelf &fresh);
 
 // "61.8 MB", "220 KB", "" when unknown.
 std::string FormatSize(long long bytes);

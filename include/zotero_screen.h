@@ -45,6 +45,8 @@ private:
   int sel = 0, scroll = 0;
   std::string confirmKey;         // Square pressed once to remove
   uint32_t confirmUntil = 0;
+  std::string incompatibleKey;    // Cross pressed on a page-image EPUB
+  uint32_t incompatibleUntil = 0;
   std::string note;
   bool noteError = false;
   uint32_t noteUntil = 0;

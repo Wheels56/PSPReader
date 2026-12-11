@@ -1,4 +1,5 @@
 #include "zotero_shelf.h"
+#include "json_lite.h"
 
 #include <algorithm>
 #include <cctype>
@@ -183,6 +184,44 @@ std::vector<int> Shelf::Filter(const ZoteroShelf &shelf, int collection) {
   return out;
 }
 
+long long Shelf::MinTextChars(long long size) {
+  long long n = size > 0 ? size / 1024 : 0;
+  return n < 64 ? 64 : n;
+}
+
+size_t Shelf::FulltextLimit(long long size) {
+  return (size_t)MinTextChars(size) + 8192;
+}
+
+EpubFormat Shelf::ClassifyFulltext(const std::string &json, long long size) {
+  JsonValue v;
+  if (!Json::Parse(json.data(), json.size(), v) || v.type != JsonValue::OBJECT)
+    return FORMAT_UNKNOWN;
+  long long chars = -1;
+  const JsonValue *t = v.Get("totalChars");
+  if (t && t->type == JsonValue::NUMBER)
+    chars = (long long)t->number;
+  const JsonValue *c = v.Get("content");
+  if (c && c->type == JsonValue::STRING && (long long)c->str.size() > chars)
+    chars = (long long)c->str.size();
+  if (chars < 0)
+    return FORMAT_UNKNOWN;
+  return chars < MinTextChars(size) ? FORMAT_IMAGES : FORMAT_TEXT;
+}
+
+void Shelf::CarryFormats(const ZoteroShelf &old, ZoteroShelf &fresh) {
+  std::map<std::string, const ZoteroBook *> byKey;
+  for (const ZoteroBook &b : old.books)
+    byKey[b.key] = &b;
+  for (ZoteroBook &b : fresh.books) {
+    auto it = byKey.find(b.key);
+    if (it != byKey.end() && it->second->formatVersion == b.version) {
+      b.format = it->second->format;
+      b.formatVersion = it->second->formatVersion;
+    }
+  }
+}
+
 std::string Shelf::FormatSize(long long bytes) {
   char b[32];
   if (bytes < 0)
@@ -194,7 +233,7 @@ std::string Shelf::FormatSize(long long bytes) {
   return b;
 }
 
-static const char kMagic[] = "PSPReader Zotero cache 1";
+static const char kMagic[] = "PSPReader Zotero cache 2";
 
 std::string Shelf::Serialize(const ZoteroShelf &s) {
   std::string o = std::string(kMagic) + "\n";
@@ -210,7 +249,8 @@ std::string Shelf::Serialize(const ZoteroShelf &s) {
     std::string colls;
     for (const std::string &c : k.collections)
       colls += (colls.empty() ? "" : ",") + Clean(c);
-    snprintf(b, sizeof b, "\t%d\t%lld\t", k.version, k.size);
+    snprintf(b, sizeof b, "\t%d\t%lld\t%d\t%d\t", k.version, k.size,
+             (int)k.format, k.formatVersion);
     o += "B\t" + Clean(k.key) + b + Clean(k.md5) + "\t" + Clean(k.year) +
          "\t" + colls + "\t" + Clean(k.title) + "\t" + Clean(k.creators) +
          "\n";
@@ -231,7 +271,7 @@ bool Shelf::Parse(const std::string &text, ZoteroShelf &out) {
     if (line.empty())
       continue;
     std::vector<std::string> f = Split(line, '\t');
-    long long n = 0, v = 0;
+    long long n = 0, v = 0, fm = 0, fv = 0;
     if (f[0] == "END") {
       ended = true;
     } else if (f[0] == "V" && f.size() == 2 && ToInt(f[1], n)) {
@@ -246,22 +286,25 @@ bool Shelf::Parse(const std::string &text, ZoteroShelf &out) {
       c.numItems = (int)n;
       c.name = f[4];
       s.collections.push_back(c);
-    } else if (f[0] == "B" && f.size() == 9 && IsKey(f[1]) &&
-               ToInt(f[2], v) && ToInt(f[3], n)) {
+    } else if (f[0] == "B" && f.size() == 11 && IsKey(f[1]) &&
+               ToInt(f[2], v) && ToInt(f[3], n) && ToInt(f[4], fm) &&
+               fm >= 0 && fm <= 2 && ToInt(f[5], fv)) {
       if (s.books.size() >= 10000)
         return false;
       ZoteroBook b;
       b.key = f[1];
       b.version = (int)v;
       b.size = n;
-      b.md5 = f[4];
-      b.year = f[5];
-      if (!f[6].empty())
-        for (const std::string &c : Split(f[6], ','))
+      b.format = (EpubFormat)fm;
+      b.formatVersion = (int)fv;
+      b.md5 = f[6];
+      b.year = f[7];
+      if (!f[8].empty())
+        for (const std::string &c : Split(f[8], ','))
           if (IsKey(c))
             b.collections.push_back(c);
-      b.title = f[7];
-      b.creators = f[8];
+      b.title = f[9];
+      b.creators = f[10];
       s.books.push_back(b);
     } else {
       return false;

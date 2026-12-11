@@ -360,6 +360,7 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       return false;
     }
     if (sink.overflow) {
+      r.tooLarge = true;
       r.error = "response too large";
       return false;
     }

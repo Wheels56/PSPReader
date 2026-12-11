@@ -192,7 +192,11 @@ ZoteroScreen::Action ZoteroScreen::Update(InputHandler &in) {
   bool pending = st.Pending(b->key);
 
   if (in.CrossPressed()) {
-    if (here && !pending) {
+    if (b->ImagesOnly() && !pending) {
+      // Scanned page images: PSPReader only reads text EPUBs.
+      incompatibleKey = b->key;
+      incompatibleUntil = SDL_GetTicks() + 3000;
+    } else if (here && !pending) {
       act.kind = Action::OPEN;
       act.path = Shelf::LocalPath(b->key);
     } else if (pending) {
@@ -307,6 +311,7 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     const ZoteroBook &b = shelf.books[visible[idx]];
     int y = kTop + row * kRowH;
     bool selected = idx == sel;
+    bool grey = b.ImagesOnly();
     if (selected) {
       Fill(r, 20, y, 440, kRowH - 2, 255, 255, 255, 28);
       float pulse = (SDL_sinf(frame * 0.12f) + 1.0f) * 0.5f;
@@ -339,6 +344,8 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     } else if (!b.Uploaded()) {
       status = "Not synced";
       color = kDim;
+    } else if (grey) {
+      color = kDim;
     }
     int statusW = 0;
     if (!status.empty()) {
@@ -351,14 +358,15 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     std::string title = Ellipsize(tr, b.title, textW, TextStyle::NORMAL,
                                   FACE_BOLD);
     tr.RenderText(title.c_str(), 34, y + 1,
-                  b.Uploaded() ? kWhite : 0xFFAAAAAA, TextStyle::NORMAL,
-                  0.0f, FACE_BOLD);
+                  grey ? kDim : b.Uploaded() ? kWhite : 0xFFAAAAAA,
+                  TextStyle::NORMAL, 0.0f, FACE_BOLD);
     std::string sub = b.creators;
     for (const std::string &part : {b.year, Shelf::FormatSize(b.size)})
       if (!part.empty())
         sub += (sub.empty() ? "" : "  \xC2\xB7  ") + part;
     sub = Ellipsize(tr, sub, textW, TextStyle::SMALL);
-    tr.RenderText(sub.c_str(), 34, y + 20, kGray, TextStyle::SMALL);
+    tr.RenderText(sub.c_str(), 34, y + 20, grey ? 0xFF555555 : kGray,
+                  TextStyle::SMALL);
   }
 
   // Scroll bar.
@@ -378,6 +386,9 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
   uint32_t lineColor = kGray;
   if (b && confirmKey == b->key && now < confirmUntil) {
     line = "Press Square again to remove this book from the PSP";
+    lineColor = kOrange;
+  } else if (b && incompatibleKey == b->key && now < incompatibleUntil) {
+    line = "Incompatible EPUB Format";
     lineColor = kOrange;
   } else if (!note.empty() && now < noteUntil) {
     line = note;
@@ -405,10 +416,12 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     bool here = onPsp.count(b->key) > 0;
     if (st.Pending(b->key)) {
       x = Hint(r, tr, PAD_SQUARE, "Cancel", x, y);
+    } else if (here && b->ImagesOnly()) {
+      x = Hint(r, tr, PAD_SQUARE, "Remove", x, y);
     } else if (here) {
       x = Hint(r, tr, PAD_CROSS, "Read", x, y);
       x = Hint(r, tr, PAD_SQUARE, "Remove", x, y);
-    } else if (b->Uploaded()) {
+    } else if (b->Uploaded() && !b->ImagesOnly()) {
       x = Hint(r, tr, PAD_CROSS, "Download", x, y);
     }
   }
