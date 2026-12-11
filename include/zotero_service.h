@@ -42,6 +42,9 @@ void Start();
 // Stops the thread, cancelling a download (at exit). False if it was
 // still busy after timeoutMs: then leave the network as it is.
 bool Stop(int timeoutMs = 5000);
+// Waits up to timeoutMs for a position sync that is wanted or running to
+// end (at exit, so the place you quit at reaches Zotero).
+bool FinishSync(int timeoutMs);
 
 Status GetStatus();
 ZoteroShelf GetShelf();

@@ -3,6 +3,8 @@
 #include "script_runs.h"
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <vector>
 
 namespace {
 
@@ -41,8 +43,45 @@ int SyntheticStyle(int face) {
   return s;
 }
 
+// Font files read into memory, shared by every size and style opened
+// from them. Opening each TTF_Font from its file kept one file handle
+// open per font; a real PSP runs out after a few dozen, and then fonts
+// fail to open ("is not a regular file or pipe") and text goes missing.
+// Reading once is also faster than re-reading on every size change.
+std::map<std::string, std::vector<char>> g_fontData;
+// Larger files (the CJK fallback) stay on the Memory Stick: one handle,
+// and the memory is kept for books.
+const long kMaxInMemory = 2 * 1024 * 1024;
+
 TTF_Font *OpenFile(const std::string &path, int size) {
-  return path.empty() ? nullptr : TTF_OpenFont(path.c_str(), size);
+  if (path.empty())
+    return nullptr;
+  auto it = g_fontData.find(path);
+  if (it == g_fontData.end()) {
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) {
+      TTF_SetError("Couldn't open %s", path.c_str());
+      return nullptr;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > kMaxInMemory) {
+      fclose(f);
+      return TTF_OpenFont(path.c_str(), size);
+    }
+    std::vector<char> data(n);
+    bool ok = fread(data.data(), 1, n, f) == (size_t)n;
+    fclose(f);
+    if (!ok) {
+      TTF_SetError("Couldn't read %s", path.c_str());
+      return nullptr;
+    }
+    it = g_fontData.emplace(path, std::move(data)).first;
+  }
+  SDL_RWops *rw = SDL_RWFromConstMem(it->second.data(),
+                                     (int)it->second.size());
+  return rw ? TTF_OpenFontRW(rw, 1, size) : nullptr;
 }
 
 } // namespace
@@ -93,6 +132,7 @@ void TextRenderer::CloseFonts() {
       }
     }
   }
+  g_fontData.clear(); // no font uses the copies any more
 }
 
 void TextRenderer::CleanupCache() {

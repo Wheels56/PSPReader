@@ -24,6 +24,7 @@
 #include <cstring>
 #include <pspdisplay.h>
 #include <pspkernel.h>
+#include <pspwlan.h>
 #include <psppower.h>
 #include <psprtc.h>
 #include <string>
@@ -2146,6 +2147,28 @@ int main(int argc, char *argv[]) {
 
   DebugLogger::Log("App exiting, shutting down systems...");
   DebugLogger::Flush();
+  // Quitting from inside a book from Zotero: send its place first, as
+  // leaving the book would (with the Wi-Fi switch on).
+  bool inBook = currentState == STATE_READER ||
+                (currentState == STATE_SETTINGS &&
+                 previousState == STATE_READER);
+  std::string quitKey = inBook ? Shelf::KeyFromPath(currentBookPath) : "";
+  if (!quitKey.empty()) {
+    std::string cfi = placeToCfi(reader);
+    if (!cfi.empty()) {
+      ZoteroService::SavePosition(quitKey, cfi);
+      if (sceWlanGetSwitchState() != 0) {
+        SDL_SetRenderDrawColor(sdlRenderer, 15, 15, 20, 255);
+        SDL_RenderClear(sdlRenderer);
+        renderer.LoadFont(1.0f);
+        renderer.RenderTextCentered("Saving your place to Zotero...", 128,
+                                    0xFFFFFFFF, TextStyle::SMALL);
+        SDL_RenderPresent(sdlRenderer);
+        SDL_Delay(100); // let the worker pick up the request
+        ZoteroService::FinishSync(15000);
+      }
+    }
+  }
   if (currentState != STATE_LIBRARY)
     recordProgress(reader.GetMetadata());
   SettingsManager::Get().Save();

@@ -581,6 +581,21 @@ void ZoteroService::SavePosition(const std::string &key,
   }
 }
 
+bool ZoteroService::FinishSync(int timeoutMs) {
+  if (!g_thread)
+    return true;
+  for (int waited = 0; waited < timeoutMs; waited += 50) {
+    {
+      Lock l;
+      if (!g_syncWanted && !g_refreshWanted && g_st.phase == IDLE)
+        return true;
+    }
+    SDL_Delay(50);
+  }
+  DebugLogger::Log("Zotero: sync not finished at exit");
+  return false;
+}
+
 bool ZoteroService::IsDownloaded(const std::string &key) {
   struct stat st;
   return stat(Shelf::LocalPath(key).c_str(), &st) == 0 && st.st_size > 0;
