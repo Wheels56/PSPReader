@@ -11,6 +11,7 @@ struct ChapterInfo {
   uint32_t zipOffset;
   uint32_t compSize;
   uint32_t uncompSize;
+  int itemref; // position among the OPF <spine>'s itemrefs (for EPUB CFIs)
 };
 
 struct EpubMetadata {
@@ -19,6 +20,7 @@ struct EpubMetadata {
   char language[16];
   char coverHref[128];
   std::vector<ChapterInfo> spine;
+  int spineStep = 6; // CFI step of <spine> inside <package> (usually /6)
 };
 
 // EPUB parser class

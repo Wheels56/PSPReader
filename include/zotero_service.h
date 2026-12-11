@@ -9,6 +9,7 @@
 // empty and the Zotero screen is closed.
 
 #include "zotero_shelf.h"
+#include "zotero_sync.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -27,6 +28,7 @@ struct Status {
   int shelfSerial = 0;       // bumps when the list changes
   int filesSerial = 0;       // bumps when a book is added to or removed from books/
   bool listed = false;       // listed from Zotero this session
+  bool canWrite = false;     // the key may send positions to Zotero
   std::string current;       // key being downloaded
   long long done = 0, total = -1;
   std::vector<std::string> queue;            // keys waiting to download
@@ -53,5 +55,12 @@ void Cancel(const std::string &key);
 // Deletes a downloaded book. False if there was nothing to delete.
 bool Remove(const std::string &key);
 bool IsDownloaded(const std::string &key);
+
+// Reading positions (zotero_sync.h). Called when a downloaded book is
+// opened: Zotero's position if it is newer than PSPReader's, else "".
+std::string TakeZoteroPosition(const std::string &key);
+// Called when leaving a downloaded book: remembers the place and, if the
+// API key may write, sends it to Zotero in the background.
+void SavePosition(const std::string &key, const std::string &cfi);
 
 } // namespace ZoteroService

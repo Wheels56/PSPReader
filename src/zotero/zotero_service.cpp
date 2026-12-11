@@ -32,6 +32,8 @@ bool g_quit = false;
 bool g_refreshWanted = false;
 bool g_screenOpen = false;
 bool g_cancelCurrent = false;
+bool g_syncWanted = false; // send / fetch reading positions
+SyncState g_sync;
 uint32_t g_lastListed = 0; // SDL ticks
 ZoteroConfig g_cfg;
 ZoteroShelf g_shelf;
@@ -43,6 +45,14 @@ struct Lock {
 };
 
 std::string CachePath() { return "zotero_" + g_cfg.userId + ".cache"; }
+std::string PositionsPath() {
+  return "zotero_" + g_cfg.userId + ".positions";
+}
+
+void WriteText(const std::string &text, const std::string &path);
+
+// Call with g_mu held.
+void SavePositions() { WriteText(PositionSync::Serialize(g_sync), PositionsPath()); }
 
 void SetMessage(const std::string &m, bool error) {
   g_st.message = m;
@@ -64,11 +74,14 @@ std::string ReadFile(const std::string &path, size_t max) {
 }
 
 void WriteCache(const ZoteroShelf &s, const std::string &path) {
+  WriteText(Shelf::Serialize(s), path);
+}
+
+void WriteText(const std::string &text, const std::string &path) {
   std::string tmp = path + ".tmp";
   FILE *f = fopen(tmp.c_str(), "wb");
   if (!f)
     return;
-  std::string text = Shelf::Serialize(s);
   bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
   ok = fclose(f) == 0 && ok;
   remove(path.c_str());
@@ -168,6 +181,83 @@ void DoRefresh() {
   g_lastListed = SDL_GetTicks();
   if (g_st.messageIsError)
     SetMessage("", false);
+}
+
+// Reading positions: what the key may do, then send PSPReader's places
+// (when allowed) and fetch Zotero's. Needs Wi-Fi.
+void SyncPositions() {
+  ZoteroConfig cfg;
+  bool accessKnown, couldWrite;
+  {
+    Lock l;
+    cfg = g_cfg;
+    accessKnown = g_sync.accessKnown;
+    couldWrite = g_sync.canWrite;
+  }
+  std::vector<std::string> headers = ZoteroApi::Headers(cfg);
+  Http::Response r;
+  if (!accessKnown || !couldWrite) { // a read-only key may since allow it
+    bool canWrite = false;
+    if (Http::Get(PositionSync::KeyUrl(), headers, r, 64 * 1024) &&
+        PositionSync::ParseKeyAccess(r.body, canWrite)) {
+      Lock l;
+      g_sync.accessKnown = true;
+      g_sync.canWrite = canWrite;
+      g_st.canWrite = canWrite;
+      DebugLogger::Log("Zotero: key %s write", canWrite ? "can" : "cannot");
+    }
+  }
+  auto pull = [&]() {
+    Http::Response g;
+    std::map<std::string, std::pair<std::string, int>> remote;
+    if (!Http::Get(PositionSync::SettingsUrl(cfg), headers, g) ||
+        !PositionSync::ParseSettings(g.body, remote)) {
+      DebugLogger::Log("Zotero: positions not fetched (%s)",
+                       g.error.empty() ? "bad reply" : g.error.c_str());
+      return false;
+    }
+    Lock l;
+    PositionSync::Merge(g_sync, remote);
+    return true;
+  };
+  pull();
+  // Send places read here. A 412 means the setting changed meanwhile:
+  // fetch it and send again, as the place just read here is the latest.
+  std::vector<std::pair<std::string, std::string>> todo;
+  {
+    Lock l;
+    if (g_sync.canWrite)
+      for (const auto &b : g_sync.books)
+        if (!b.second.pending.empty())
+          todo.push_back(std::make_pair(b.first, b.second.pending));
+  }
+  for (const auto &t : todo) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      int version;
+      {
+        Lock l;
+        version = g_sync.books[t.first].remoteVersion;
+      }
+      Http::Response w;
+      bool ok = Http::Send("PUT", PositionSync::SettingUrl(cfg, t.first),
+                           headers, PositionSync::SettingBody(t.second, version),
+                           w);
+      if (ok) {
+        int v = ZoteroApi::HeaderInt(w.headers, "Last-Modified-Version", 0);
+        DebugLogger::Log("Zotero: sent position of %s (version %d)",
+                         t.first.c_str(), v);
+        Lock l;
+        PositionSync::Sent(g_sync, t.first, t.second, v);
+        break;
+      }
+      DebugLogger::Log("Zotero: sending position of %s: HTTP %ld %s",
+                       t.first.c_str(), w.status, w.error.c_str());
+      if (w.status != 412 || !pull())
+        break;
+    }
+  }
+  Lock l;
+  SavePositions();
 }
 
 // Finds which books are only page images (scans), from the text Zotero
@@ -289,6 +379,22 @@ void DoDownload(const std::string &key) {
 int Worker(void *) {
   SDL_LockMutex(g_mu);
   while (!g_quit) {
+    if (g_syncWanted && !g_refreshWanted) {
+      g_syncWanted = false;
+      SDL_UnlockMutex(g_mu);
+      std::string err;
+      if (EnsureOnline(err)) {
+        {
+          Lock l;
+          g_st.phase = LISTING;
+        }
+        SyncPositions();
+      } else {
+        DebugLogger::Log("Zotero: no sync: %s", err.c_str());
+      }
+      SDL_LockMutex(g_mu);
+      continue;
+    }
     if (!g_refreshWanted && g_st.queue.empty()) {
       g_st.phase = IDLE;
       if (!g_screenOpen && g_st.online) {
@@ -306,6 +412,9 @@ int Worker(void *) {
       g_refreshWanted = false;
       SDL_UnlockMutex(g_mu);
       DoRefresh();
+      g_syncWanted = false;
+      if (Net::IsConnected())
+        SyncPositions();
       CheckFormats();
       SDL_LockMutex(g_mu);
       continue;
@@ -341,6 +450,8 @@ void ZoteroService::Start() {
     return; // nothing to do without a key
   if (Shelf::Parse(ReadFile(CachePath(), 4 * 1024 * 1024), g_shelf))
     g_st.shelfSerial++;
+  PositionSync::Parse(ReadFile(PositionsPath(), 1024 * 1024), g_sync);
+  g_st.canWrite = g_sync.canWrite;
   // curl and mbedTLS need a roomy stack for the TLS handshake.
   g_thread = SDL_CreateThreadWithStackSize(Worker, "zotero", 256 * 1024,
                                            nullptr);
@@ -427,6 +538,30 @@ bool ZoteroService::Remove(const std::string &key) {
     g_st.filesSerial++;
   }
   return true;
+}
+
+std::string ZoteroService::TakeZoteroPosition(const std::string &key) {
+  if (!g_thread)
+    return "";
+  Lock l;
+  std::string cfi = PositionSync::TakeNewer(g_sync, key);
+  if (!cfi.empty())
+    SavePositions();
+  return cfi;
+}
+
+void ZoteroService::SavePosition(const std::string &key,
+                                 const std::string &cfi) {
+  if (!g_thread)
+    return;
+  Lock l;
+  if (!PositionSync::SetPending(g_sync, key, cfi))
+    return;
+  SavePositions();
+  if (g_sync.canWrite || !g_sync.accessKnown) {
+    g_syncWanted = true;
+    SDL_CondSignal(g_cv);
+  }
 }
 
 bool ZoteroService::IsDownloaded(const std::string &key) {

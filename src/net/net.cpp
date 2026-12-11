@@ -163,6 +163,8 @@ struct Sink {
   Http::Progress progress = nullptr;
   void *ctx = nullptr;
   bool cancelled = false;
+  const char *method = nullptr;        // PUT etc.; GET when null
+  const std::string *upload = nullptr; // request body
 
   // Drops what a redirect response wrote: its body is not the content.
   bool Restart() {
@@ -320,6 +322,13 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
     char errbuf[CURL_ERROR_SIZE] = {0};
     r.headers.clear();
     curl_easy_setopt(c, CURLOPT_URL, target.c_str());
+    if (sink.method) {
+      curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, sink.method);
+      curl_easy_setopt(c, CURLOPT_POSTFIELDS,
+                       sink.upload ? sink.upload->data() : "");
+      curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE,
+                       (long)(sink.upload ? sink.upload->size() : 0));
+    }
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, list);
     curl_easy_setopt(c, CURLOPT_USERAGENT, kUserAgent);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
@@ -395,6 +404,22 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
 } // namespace
 
 void Http::SetTrace(bool on) { g_trace = on; }
+
+bool Http::Send(const char *method, const std::string &url,
+                const std::vector<std::string> &headers,
+                const std::string &body, Response &r) {
+  std::string reply;
+  Sink sink;
+  sink.body = &reply;
+  sink.maxBytes = 64 * 1024;
+  sink.method = method;
+  sink.upload = &body;
+  std::vector<std::string> h = headers;
+  h.push_back("Content-Type: application/json");
+  bool ok = Request(url, h, sink, r);
+  r.body.swap(reply);
+  return ok;
+}
 
 bool ResolveHost(const std::string &host, std::string &ip);
 

@@ -36,6 +36,8 @@ PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware
 -   **Safe with big files**: books stream straight to the Memory Stick, are checked against Zotero's MD5 and are kept only when complete. PSPReader checks for free space first.
 -   **Works offline too**: the list is cached, so it shows at once, and Wi-Fi is switched off again when nothing needs it.
 -   **Removing a download** (Square, twice) frees the space on the PSP and leaves the book in Zotero.
+-   **Scanned books are spotted before you download them**: EPUBs that are only page images (with next to no text in Zotero's index) are greyed out, and Cross says "Incompatible EPUB Format".
+-   **Your place follows you**: a book from Zotero opens where you last read it in Zotero's reader, with a "Moved to your place from Zotero" note. When you leave a book, PSPReader sends its page back in the background, so Zotero on your computer opens there too. Positions are EPUB CFIs, the format Zotero uses, matched to the first word on the page.
 
 See [Connecting Zotero](#connecting-zotero) to set it up.
 
@@ -66,10 +68,10 @@ Upgrading from 1.x (PSP-BookReader): move `books/`, `config.bin` and `progress.b
 
 ## Connecting Zotero
 
-PSPReader reads your library with a Zotero API key. Use a read-only key, so the PSP can never change your library.
+PSPReader reads your library with a Zotero API key.
 
 1.  On the PSP, set up your Wi-Fi in Settings > Network Settings.
-2.  Sign in at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and create a new private key. Tick "Allow library access" only, and leave notes and write access off.
+2.  Sign in at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and create a new private key. Tick "Allow library access". To send your reading position back to Zotero, also tick "Allow write access"; PSPReader only ever writes reading positions with it. Without write access, positions still come from Zotero to the PSP, just not the other way.
 3.  Copy `zotero.txt.example` to `PSP/GAME/PSPReader/zotero.txt` and fill in the key and the userID shown on that page ("Your userID for use in API calls").
 4.  Make sure `cacert.pem` is next to `EBOOT.PBP` (it is in the release). It holds the certificates PSPReader uses to check it is really talking to Zotero.
 
@@ -155,6 +157,7 @@ Everything sits next to `EBOOT.PBP`, so it travels with the app folder:
 | `books/library.cache` | Cached book details, so the library opens fast |
 | `zotero.txt` | Your Zotero API key and userID (keep this file private) |
 | `zotero_<userID>.cache` | The list of EPUBs in your Zotero library, for offline use |
+| `zotero_<userID>.positions` | Reading positions shared with Zotero, and any waiting to be sent |
 | `books/zotero-<key>.epub` | Books downloaded from Zotero, named by their Zotero attachment key |
 | `cacert.pem` | Root certificates for HTTPS (Amazon, Let's Encrypt), built by `tools/make_cacert.py` |
 
@@ -190,7 +193,8 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
   - `config.bin` has a magic number and a size header, so new settings can be added without breaking older files.
   - Progress is written once per reading pause, not on every page turn, to spare the Memory Stick.
 - **Power.**
-  - The CPU runs at 66 MHz when idle, 222 MHz while you're using the menus and 333 MHz while scanning the library.
+  - The CPU runs at 333 MHz for heavy one-off work (scanning the library, opening a book), 222 MHz while you're pressing buttons, and drops to 66 MHz two seconds after you settle on a page, which is most of your reading time. The speed is chosen after the frame's button presses are read, so the work a press starts never runs at 66 MHz.
+  - The CPU stays at 222 MHz or above while Wi-Fi is working, and Wi-Fi is switched off as soon as nothing needs it.
   - The main loop slows its polling when nothing is happening.
 - **TATE mode.** Rotation is handled with logical coordinates and a remapped D-pad, so every screen works sideways.
 

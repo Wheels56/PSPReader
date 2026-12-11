@@ -45,6 +45,11 @@ typedef bool (*Progress)(void *ctx, long long done, long long total);
 bool Get(const std::string &url, const std::vector<std::string> &headers,
          Response &r, size_t maxBytes = 4 * 1024 * 1024);
 
+// PUT/POST/PATCH `body` (JSON), not following redirects.
+bool Send(const char *method, const std::string &url,
+          const std::vector<std::string> &headers, const std::string &body,
+          Response &r);
+
 // GET streamed to `path` via "<path>.part", renamed only when complete
 // and, when expectedMd5 is given (32 hex digits), when the MD5 matches.
 // Nothing is left behind on failure or cancel.

@@ -1,6 +1,7 @@
 #include "blank_line_layout.h"
 #include "cover_renderer.h"
 #include "debug_logger.h"
+#include "epub_cfi.h"
 #include "epub_reader.h"
 #include "font_catalog.h"
 #include "html_text_extractor.h"
@@ -669,6 +670,93 @@ static void goToPosition(int ch, int word, EpubReader &reader,
   ensurePageReady(reader, renderer, currentPageIdx);
 }
 
+// Text characters (code points that are not spaces) in word i of the
+// loaded chapter: the unit epub_cfi.cpp measures a chapter in.
+static long long wordChars(int i) {
+  if (i < 0 || i >= chapterWordCount || !words[i] || isNewlineWord(i))
+    return 0;
+  long long n = 0;
+  for (int k = 0; k < wordLens[i]; k++) {
+    unsigned char c = (unsigned char)words[i][k];
+    if ((c & 0xC0) != 0x80 && c != ' ' && c != '\t' && c != '\n')
+      n++;
+  }
+  return n;
+}
+
+static long long chapterChars() {
+  long long n = 0;
+  for (int i = 0; i < chapterWordCount; i++)
+    n += wordChars(i);
+  return n;
+}
+
+// Jumps to `fraction` (0..1) of the way through chapter ch.
+static void goToFraction(int ch, double fraction, EpubReader &reader,
+                         TextRenderer &renderer,
+                         HtmlTextExtractor &extractor) {
+  const EpubMetadata &meta = reader.GetMetadata();
+  if (ch < 0 || ch >= (int)meta.spine.size())
+    return;
+  currentChapter = ch;
+  resetLayout(ch, reader, extractor);
+  // The word holding that share of the chapter's text.
+  long long target = (long long)(fraction * (double)chapterChars());
+  long long acc = 0;
+  int w = 0;
+  while (w < chapterWordCount - 1 && acc + wordChars(w) <= target)
+    acc += wordChars(w++);
+  layoutState.targetWordIdx = std::max(0, w);
+  resolveTarget(reader, renderer);
+  ensurePageReady(reader, renderer, currentPageIdx);
+}
+
+// Zotero's reading position (an EPUB CFI) for this book: the chapter and
+// how far into it. False if it does not fit the book.
+static bool cfiToPlace(const std::string &text, EpubReader &reader, int &ch,
+                       double &fraction) {
+  EpubCfi cfi;
+  if (!Cfi::Parse(text, cfi))
+    return false;
+  const EpubMetadata &meta = reader.GetMetadata();
+  for (int i = 0; i < (int)meta.spine.size(); i++) {
+    if (meta.spine[i].itemref != cfi.itemref)
+      continue;
+    uint8_t *xhtml = reader.LoadChapter(i);
+    if (!xhtml)
+      return false;
+    fraction = Cfi::ToFraction((const char *)xhtml, meta.spine[i].uncompSize,
+                               cfi.path, cfi.offset);
+    free(xhtml);
+    ch = i;
+    return fraction >= 0;
+  }
+  return false;
+}
+
+// The current page as an EPUB CFI, for Zotero. "" on the title page.
+static std::string placeToCfi(EpubReader &reader) {
+  const EpubMetadata &meta = reader.GetMetadata();
+  if (currentChapter < 0 || currentChapter >= (int)meta.spine.size())
+    return "";
+  long long total = chapterChars(), before = 0;
+  int start = currentPageStartWord();
+  for (int i = 0; i < start && i < chapterWordCount; i++)
+    before += wordChars(i);
+  double fraction = total > 0 ? (double)before / (double)total : 0.0;
+  uint8_t *xhtml = reader.LoadChapter(currentChapter);
+  if (!xhtml)
+    return "";
+  EpubCfi cfi;
+  cfi.spineStep = meta.spineStep;
+  cfi.itemref = meta.spine[currentChapter].itemref;
+  bool ok = Cfi::FromFraction((const char *)xhtml,
+                              meta.spine[currentChapter].uncompSize, fraction,
+                              cfi.path, cfi.offset);
+  free(xhtml);
+  return ok ? Cfi::Format(cfi) : "";
+}
+
 // ---------------------------------------------------------------------------
 // Drawing helpers in "logical" page coordinates. When the screen is
 // rotated (TATE), the logical page is 272x480 and is mapped onto the
@@ -1013,6 +1101,13 @@ int main(int argc, char *argv[]) {
   int settingsSelection = 0;
 
   auto leaveReader = [&]() {
+    // A book from Zotero: share the place with Zotero.
+    std::string zkey = Shelf::KeyFromPath(currentBookPath);
+    if (!zkey.empty()) {
+      std::string cfi = placeToCfi(reader);
+      if (!cfi.empty())
+        ZoteroService::SavePosition(zkey, cfi);
+    }
     recordProgress(reader.GetMetadata());
     SettingsManager::Get().FlushProgress();
     currentState = STATE_LIBRARY;
@@ -1028,6 +1123,11 @@ int main(int argc, char *argv[]) {
 
   // Opens a book in the reader, where it was left off.
   auto openBook = [&](const std::string &path) -> bool {
+    // Opening reads and lays out a lot: full speed for it.
+    if (currentPowerMode != POWER_MODE_PERFORMANCE) {
+      SetPowerMode(POWER_MODE_PERFORMANCE);
+      currentPowerMode = POWER_MODE_PERFORMANCE;
+    }
     if (reader.Open(path.c_str())) {
       currentState = STATE_READER;
       currentBookPath = path;
@@ -1069,7 +1169,15 @@ int main(int argc, char *argv[]) {
       // Resume where this book was left off (like Kindle/Apple
       // Books); brand new books open on their cover.
       const BookRecord *rec = SettingsManager::Get().FindRecord(path);
-      if (rec && rec->chapter >= 0) {
+      // A book from Zotero, read further on the computer since: go there.
+      std::string zcfi = ZoteroService::TakeZoteroPosition(
+          Shelf::KeyFromPath(path));
+      int zch = -1;
+      double zfrac = 0;
+      if (!zcfi.empty() && cfiToPlace(zcfi, reader, zch, zfrac)) {
+        goToFraction(zch, zfrac, reader, renderer, htmlExtractor);
+        showToast("Moved to your place from Zotero");
+      } else if (rec && rec->chapter >= 0) {
         goToPosition(rec->chapter, rec->word, reader, renderer,
                      htmlExtractor);
         showToast("Resumed where you left off");
@@ -1094,22 +1202,8 @@ int main(int argc, char *argv[]) {
     input.Update();
     ZoteroService::Status zotero = ZoteroService::GetStatus();
 
-    // --- Power Management Logic ---
-    PowerMode targetMode = POWER_MODE_BALANCED;
     uint32_t now = SDL_GetTicks();
     bool isIdle = (now - lastInputTicks > 2000);
-
-    if (isScanning) {
-      targetMode = POWER_MODE_PERFORMANCE;
-    } else if (isIdle && layoutState.complete && !zotero.Busy()) {
-      targetMode = POWER_MODE_SAVING; // not while Wi-Fi is working
-    }
-
-    if (targetMode != currentPowerMode) {
-      SetPowerMode(targetMode);
-      currentPowerMode = targetMode;
-      DebugLogger::Log("PowerMode changed: %d", (int)targetMode);
-    }
 
     // Save the reading position once the reader has settled on a page,
     // instead of writing to the Memory Stick on every page turn.
@@ -1131,6 +1225,24 @@ int main(int argc, char *argv[]) {
 
     if (input.HasActiveInput()) {
       lastInputTicks = SDL_GetTicks(); // Continuous activity
+    }
+
+    // --- Power Management Logic ---
+    // Decided after reading this frame's buttons, so the work a press
+    // starts (opening a book, turning a page) never runs at the idle
+    // 66 MHz.
+    {
+      PowerMode targetMode = POWER_MODE_BALANCED;
+      bool idleNow = SDL_GetTicks() - lastInputTicks > 2000;
+      if (isScanning)
+        targetMode = POWER_MODE_PERFORMANCE;
+      else if (idleNow && layoutState.complete && !zotero.Busy())
+        targetMode = POWER_MODE_SAVING; // not while Wi-Fi is working
+      if (targetMode != currentPowerMode) {
+        SetPowerMode(targetMode);
+        currentPowerMode = targetMode;
+        DebugLogger::Log("PowerMode changed: %d", (int)targetMode);
+      }
     }
     if (input.StartPressed()) {
       if (currentState == STATE_READER) {

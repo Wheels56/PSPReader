@@ -10,8 +10,9 @@ Install:
 Your own fonts: copy .ttf/.otf files into PSPReader/fonts/custom/, restart,
 then pick them in Settings -> Font (see fonts/custom/README.txt).
 
-Zotero over Wi-Fi: copy `zotero.txt.example` to `PSPReader/zotero.txt`, add a
-read-only API key and your userID from zotero.org/settings/keys, and keep
+Zotero over Wi-Fi: copy `zotero.txt.example` to `PSPReader/zotero.txt`, add an
+API key and your userID from zotero.org/settings/keys (with write access if
+you want your reading position sent back to Zotero), and keep
 `cacert.pem` next to `EBOOT.PBP`. Then press Triangle in the library to
 browse your Zotero EPUBs and download them one at a time.
 

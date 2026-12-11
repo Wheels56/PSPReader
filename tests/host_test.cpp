@@ -22,6 +22,7 @@
 //   14. script runs (Hebrew, Greek, Fraktur fallback fonts)
 //   15. JSON reader (also fuzzed)
 //   17. Zotero shelf: titles, filters, the cache file (also fuzzed)
+//   18. EPUB CFIs and Zotero reading positions (also fuzzed)
 //   16. Zotero API: config, URLs, response parsing
 
 #include "html_text_extractor.h"
@@ -33,6 +34,8 @@
 #include "json_lite.h"
 #include "zotero_api.h"
 #include "zotero_shelf.h"
+#include "zotero_sync.h"
+#include "epub_cfi.h"
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -280,9 +283,31 @@ static void fuzz(int iters) {
     seed = seed * 1103515245 + 12345;
     t.resize((seed >> 16) % (t.size() + 1));
     ZoteroShelf s;
+    EpubCfi cfi;
+    Cfi::Parse(t.substr(0, 80), cfi);
     if (Shelf::Parse(t, s))
       for (int c = -1; c < (int)s.collections.size(); c++)
         Shelf::Filter(s, c);
+  }
+  // CFIs and XHTML for the reading-position code.
+  const std::string page =
+      "<html><head><style>p{}</style></head><body><h1>A b</h1>"
+      "<p>cc <i>dd</i> ee</p><div><p>ff</p></div></body></html>";
+  const std::string cfiText = "/6/16!/4/4/3:2";
+  for (int it = 0; it < iters; it++) {
+    std::string x = page, c = cfiText;
+    seed = seed * 1103515245 + 12345;
+    x[(seed >> 16) % x.size()] = "<>/ab \"&;"[(seed >> 8) % 9];
+    seed = seed * 1103515245 + 12345;
+    c[(seed >> 16) % c.size()] = "/!:,0123[]"[(seed >> 8) % 10];
+    EpubCfi cfi;
+    if (Cfi::Parse(c, cfi))
+      Cfi::ToFraction(x.data(), x.size(), cfi.path, cfi.offset);
+    std::vector<int> path;
+    int off = 0;
+    Cfi::FromFraction(x.data(), x.size(), (it % 101) / 100.0, path, off);
+    SyncState st;
+    PositionSync::Parse(c + "\n" + x, st);
   }
   DebugLogger::quiet = false;
   printf("fuzz done: %d iterations\n", iters);
@@ -1028,6 +1053,143 @@ int main(int argc, char **argv) {
           !Shelf::Parse(cut, back) && back.books.empty());
     check("shelf: other files are rejected",
           !Shelf::Parse("", back) && !Shelf::Parse("hello\nEND\n", back));
+  }
+
+  // 18. EPUB CFIs and reading positions
+  {
+    EpubCfi c;
+    check("cfi: Zotero's point form",
+          Cfi::Parse("/6/16!/4/2/2/4/6/28/2/1:0", c) && c.spineStep == 6 &&
+              c.itemref == 7 && c.path.size() == 8 && c.path[5] == 28 &&
+              c.path.back() == 1 && c.offset == 0);
+    check("cfi: Zotero's range form starts at its start",
+          Cfi::Parse("\"/6/4!/4,/122:0,/122:1\"", c) && c.itemref == 1 &&
+              c.path.size() == 2 && c.path[1] == 122 && c.offset == 0);
+    check("cfi: wrapper and id assertions",
+          Cfi::Parse("epubcfi(/6/14[ch6]!/4[body]/2/1:5)", c) &&
+              c.itemref == 6 && c.path.size() == 3 && c.offset == 5);
+    check("cfi: chapter only", Cfi::Parse("/6/4!", c) && c.path.empty());
+    check("cfi: bad ones are refused",
+          !Cfi::Parse("", c) && !Cfi::Parse("/6/16", c) &&
+              !Cfi::Parse("/6/15!/4", c) && !Cfi::Parse("/6/16!/0", c) &&
+              !Cfi::Parse("abc", c) && !Cfi::Parse("/6/16!/4:x", c) &&
+              !Cfi::Parse("/6/4!/4,/1:0", c) && !Cfi::Parse("2", c));
+    EpubCfi f;
+    f.itemref = 7;
+    f.path = {4, 6, 4, 3};
+    f.offset = 1;
+    check("cfi: format", Cfi::Format(f) == "/6/16!/4/6/4/3:1");
+    f.path = {4, 2};
+    check("cfi: no offset on an element", Cfi::Format(f) == "/6/16!/4/2");
+
+    const char *x =
+        "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+        "<head><title>T</title><style>p{}</style></head><body>"
+        "<h1>Head</h1><p>aaaa bbbb</p><div><p>cccc</p>"
+        "<p>dddd <b>eeee</b> ffff</p></div></body></html>";
+    size_t xl = strlen(x); // 28 letters in the body
+    auto near = [](double a, double b) { return a > b - 1e-9 && a < b + 1e-9; };
+    check("cfi: to fraction, start of the chapter",
+          near(Cfi::ToFraction(x, xl, {4, 2, 1}, 0), 0.0));
+    check("cfi: to fraction, an offset inside text",
+          near(Cfi::ToFraction(x, xl, {4, 4, 1}, 5), 8.0 / 28));
+    check("cfi: to fraction, text after an inline element",
+          near(Cfi::ToFraction(x, xl, {4, 6, 4, 3}, 1), 24.0 / 28));
+    check("cfi: to fraction, an element",
+          near(Cfi::ToFraction(x, xl, {4, 6}, 0), 12.0 / 28));
+    check("cfi: a path the page lacks stops where it can",
+          near(Cfi::ToFraction(x, xl, {4, 20, 1}, 0), 0.0));
+    check("cfi: unreadable XHTML", Cfi::ToFraction("<p>", 3, {4}, 0) < 0);
+    std::vector<int> path;
+    int off = -1;
+    check("cfi: from fraction finds the text",
+          Cfi::FromFraction(x, xl, 24.0 / 28, path, off) &&
+              path == std::vector<int>({4, 6, 4, 3}) && off == 1);
+    check("cfi: from fraction at the start",
+          Cfi::FromFraction(x, xl, 0, path, off) &&
+              path == std::vector<int>({4, 2, 1}) && off == 0);
+    check("cfi: from fraction past the end stays inside",
+          Cfi::FromFraction(x, xl, 1.5, path, off) &&
+              path == std::vector<int>({4, 6, 4, 3}) && off == 4);
+    bool round = true;
+    for (int i = 0; i < 28; i++) {
+      Cfi::FromFraction(x, xl, i / 28.0, path, off);
+      round = round && near(Cfi::ToFraction(x, xl, path, off), i / 28.0);
+    }
+    check("cfi: every letter survives the round trip", round);
+    const char *empty = "<html><body><img src=\"a.jpg\"/></body></html>";
+    check("cfi: a picture-only chapter",
+          Cfi::FromFraction(empty, strlen(empty), 0.5, path, off) &&
+              path == std::vector<int>({2}) &&
+              near(Cfi::ToFraction(empty, strlen(empty), path, off), 0.0));
+
+    std::map<std::string, std::pair<std::string, int>> remote;
+    check("sync: EPUB positions from settings, not PDFs or others",
+          PositionSync::ParseSettings(
+              "{\"lastPageIndex_u_ABCD2345\":{\"value\":\"/6/16!/4/2/1:0\","
+              "\"version\":41},\"lastPageIndex_u_PDF00001\":{\"value\":12,"
+              "\"version\":3},\"tagColors\":{\"value\":[],\"version\":2},"
+              "\"lastPageIndex_u_BAD\\\"KEY\":{\"value\":\"/6/2!\",\"version\":1}}",
+              remote) &&
+              remote.size() == 1 && remote["ABCD2345"].first == "/6/16!/4/2/1:0" &&
+              remote["ABCD2345"].second == 41);
+    std::map<std::string, std::pair<std::string, int>> junk;
+    check("sync: bad settings JSON", !PositionSync::ParseSettings("[", junk));
+    bool w = true;
+    check("sync: key access",
+          PositionSync::ParseKeyAccess(
+              "{\"access\":{\"user\":{\"library\":true,\"write\":true}}}", w) &&
+              w && PositionSync::ParseKeyAccess("{\"access\":{\"user\":{"
+                                                "\"library\":true}}}", w) &&
+              !w);
+    check("sync: setting body",
+          PositionSync::SettingBody("/6/4!/4/1:0", 7) ==
+              "{\"value\":\"/6/4!/4/1:0\",\"version\":7}");
+
+    SyncState st;
+    PositionSync::Merge(st, remote);
+    check("sync: a position Zotero has and PSPReader has not seen is used",
+          PositionSync::TakeNewer(st, "ABCD2345") == "/6/16!/4/2/1:0" &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "" &&
+              PositionSync::TakeNewer(st, "NONE0000") == "");
+    check("sync: PSPReader's place is queued, Zotero's own is not",
+          PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/1:0") &&
+              !PositionSync::SetPending(st, "ABCD2345", "/6/16!/4/2/1:0") &&
+              st.books["ABCD2345"].pending.empty() &&
+              PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/1:0") &&
+              !PositionSync::SetPending(st, "A B", "/6/4!") &&
+              !PositionSync::SetPending(st, "ABCD2345", "bad\tcfi"));
+    PositionSync::Sent(st, "ABCD2345", "/6/18!/4/1:0", 45);
+    check("sync: our own write is not news",
+          st.books["ABCD2345"].pending.empty() &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "");
+    remote["ABCD2345"] = std::make_pair(std::string("/6/20!/4/1:0"), 50);
+    PositionSync::Merge(st, remote);
+    PositionSync::SetPending(st, "ABCD2345", "/6/18!/4/3:0");
+    check("sync: a newer Zotero position wins over an unsent one",
+          PositionSync::TakeNewer(st, "ABCD2345") == "/6/20!/4/1:0" &&
+              st.books["ABCD2345"].pending.empty());
+    PositionSync::Sent(st, "ABCD2345", "/6/22!/4/1:0", 999); // bad belief
+    remote["ABCD2345"] = std::make_pair(std::string("/6/24!/4/1:0"), 60);
+    PositionSync::Merge(st, remote);
+    check("sync: Zotero's listing is the truth, even below a stale version",
+          st.books["ABCD2345"].remoteVersion == 60 &&
+              PositionSync::TakeNewer(st, "ABCD2345") == "/6/24!/4/1:0");
+
+    st.canWrite = st.accessKnown = true;
+    PositionSync::SetPending(st, "WXYZ6789", "/6/8!/4/1:3");
+    SyncState back;
+    check("sync: the state file round-trips",
+          PositionSync::Parse(PositionSync::Serialize(st), back) &&
+              back.canWrite && back.accessKnown && back.books.size() == 2 &&
+              back.books["ABCD2345"].remoteVersion == 60 &&
+              back.books["ABCD2345"].seenVersion == 60 &&
+              back.books["WXYZ6789"].pending == "/6/8!/4/1:3");
+    std::string cutState = PositionSync::Serialize(st);
+    cutState.resize(cutState.size() - 4);
+    check("sync: a cut-off state file is refused",
+          !PositionSync::Parse(cutState, back) && back.books.empty() &&
+              !PositionSync::Parse("x\nEND\n", back));
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);
