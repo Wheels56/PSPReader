@@ -7,9 +7,11 @@
 #include "hyphenator.h"
 #include "input_handler.h"
 #include "library_manager.h"
+#include "net.h"
 #include "power_utils.h"
 #include "settings_manager.h"
 #include "text_renderer.h"
+#include "zotero_client.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <algorithm>
@@ -913,6 +915,9 @@ int main(int argc, char *argv[]) {
                    (int)settings.theme);
 
   scePowerSetClockFrequency(333, 333, 166);
+  // Opt-in Zotero connection test (zotero.txt "selftest = 1"): writes
+  // zotero_selftest.txt. Does nothing without that file and line.
+  ZoteroClient::RunSelfTest();
   printf("Initializing SDL...\n");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) <
       0) {
@@ -1934,6 +1939,7 @@ int main(int argc, char *argv[]) {
   if (logoTex)
     SDL_DestroyTexture(logoTex);
   SDL_Quit();
+  Net::Shutdown();
   sceKernelExitGame();
   return 0;
 }

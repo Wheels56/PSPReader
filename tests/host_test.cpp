@@ -20,6 +20,8 @@
 //   12. hyphenation (Liang patterns from hyph/)
 //   13. custom font catalog
 //   14. script runs (Hebrew, Greek, Fraktur fallback fonts)
+//   15. JSON reader (also fuzzed)
+//   16. Zotero API: config, URLs, response parsing
 
 #include "html_text_extractor.h"
 #include "debug_logger.h"
@@ -27,6 +29,9 @@
 #include "hyphenator.h"
 #include "font_catalog.h"
 #include "script_runs.h"
+#include "json_lite.h"
+#include "zotero_api.h"
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -218,6 +223,33 @@ static void fuzz(int iters) {
     int maxWords = (it % 7 == 0) ? 3 : 2048;
 
     ex.ExtractWords(html, words, styles, lens, maxWords, buf, bufSize);
+  }
+  // JSON reader: random mutations of a Zotero-like document.
+  const char *doc = "[{\"key\":\"AB12\",\"data\":{\"title\":\"N\\u00e9\\ud835"
+                    "\\udd0a\",\"n\":-1.5e3,\"a\":[true,false,null,{}]}}]";
+  const char *jalpha = "{}[]\":,\\u0123456789abcdefeEtrunl-+. ";
+  const int jn = (int)strlen(jalpha);
+  const int dlen = (int)strlen(doc);
+  for (int it = 0; it < iters; it++) {
+    std::string t(doc);
+    for (int k = 0; k < 4; k++) {
+      seed = seed * 1103515245 + 12345;
+      int pos = (seed >> 16) % (dlen + 1);
+      seed = seed * 1103515245 + 12345;
+      char ch = jalpha[(seed >> 16) % jn];
+      if (pos < (int)t.size() && (seed & 0x100))
+        t[pos] = ch;
+      else
+        t.insert(t.begin() + std::min(pos, (int)t.size()), ch);
+    }
+    if (it % 50 == 0)
+      t = std::string((seed >> 16) % 200, '['); // deep nesting
+    seed = seed * 1103515245 + 12345;
+    t.resize((seed >> 16) % (t.size() + 1)); // truncation
+    JsonValue v;
+    Json::Parse(t.data(), t.size(), v);
+    std::vector<ZoteroAttachment> atts;
+    ZoteroApi::ParseAttachments(t, atts);
   }
   DebugLogger::quiet = false;
   printf("fuzz done: %d iterations\n", iters);
@@ -706,6 +738,140 @@ int main(int argc, char **argv) {
           !IsRtlWord("v.\xD7\xA2\xD7\x9C"));
     check("rtl word: english is not rtl", !IsRtlWord("Moses"));
     check("rtl word: null is not rtl", !IsRtlWord(nullptr));
+  }
+
+
+  // --- 15. JSON reader ---
+  {
+    JsonValue v;
+    std::string err;
+    const char *j = "{\"a\": [1, -2.5e1, \"x\\ty\", true, null],"
+                    " \"b\": {\"c\": \"caf\\u00e9\"}, \"d\": false}";
+    check("json: parses an object", Json::Parse(j, strlen(j), v) &&
+                                        v.type == JsonValue::OBJECT);
+    const JsonValue *a = v.Get("a");
+    check("json: array members", a && a->type == JsonValue::ARRAY &&
+                                     a->items.size() == 5 &&
+                                     a->items[1].number == -25.0 &&
+                                     a->items[2].str == "x\ty" &&
+                                     a->items[3].boolean &&
+                                     a->items[4].type == JsonValue::NUL);
+    const JsonValue *c = v.Path("b.c");
+    check("json: \\u escape to utf-8 and dotted path",
+          c && c->str == "caf\xC3\xA9");
+    check("json: typed lookups with defaults",
+          v.String("missing", "dflt") == "dflt" && v.Number("d", 7) == 7);
+    const char *pair = "\"\\ud835\\udd0a\"";
+    check("json: surrogate pair (fraktur G)",
+          Json::Parse(pair, strlen(pair), v) && v.str == "\xF0\x9D\x94\x8A");
+    const char *bad[] = {"{\"a\":}", "[1,]", "{\"a\" 1}", "\"abc", "tru",
+                         "[\"\\ud835\"]", "01x", "{} {}", "", "[\"a\n\"]"};
+    bool allFail = true;
+    for (const char *b : bad)
+      if (Json::Parse(b, strlen(b), v, &err))
+        allFail = false;
+    check("json: malformed inputs fail", allFail);
+    check("json: error mentions the offset",
+          !Json::Parse("[1,]", 4, v, &err) && err.find("byte") != std::string::npos);
+    std::string deep(Json::kMaxDepth + 5, '[');
+    deep += std::string(Json::kMaxDepth + 5, ']');
+    check("json: too deep fails cleanly",
+          !Json::Parse(deep.data(), deep.size(), v));
+    check("json: null input", !Json::Parse(nullptr, 0, v));
+  }
+
+  // --- 16. Zotero API ---
+  {
+    ZoteroConfig c;
+    std::string cfg = "# my key\nkey = AbC123xyz\r\nuser= 1234567 \n"
+                      "wifi=2\nselftest = 2\n";
+    check("zotero: config parses", ZoteroApi::ParseConfig(cfg, c) &&
+                                       c.apiKey == "AbC123xyz" &&
+                                       c.userId == "1234567" &&
+                                       c.wifiProfile == 2 && c.selfTest == 2);
+    check("zotero: bad key characters are rejected",
+          !ZoteroApi::ParseConfig("key=abc def!\nuser=1", c) &&
+              c.apiKey.empty());
+    check("zotero: missing user is invalid",
+          !ZoteroApi::ParseConfig("key=abc", c));
+    ZoteroApi::ParseConfig("key=K1\nuser=42", c);
+    check("zotero: attachments url",
+          ZoteroApi::AttachmentsUrl(c, 100, 100) ==
+              "https://api.zotero.org/users/42/items?itemType=attachment"
+              "&format=json&start=100&limit=100");
+    check("zotero: file url", ZoteroApi::FileUrl(c, "ABCD1234") ==
+                                  "https://api.zotero.org/users/42/items/"
+                                  "ABCD1234/file");
+    std::vector<std::string> h = ZoteroApi::Headers(c);
+    check("zotero: headers carry version and key",
+          h.size() == 2 && h[0] == "Zotero-API-Version: 3" &&
+              h[1] == "Zotero-API-Key: K1");
+
+    // Shaped like the Web API's attachment listing.
+    const char *atts =
+        "[{\"key\":\"EP1\",\"version\":119,\"links\":{\"enclosure\":"
+        "{\"type\":\"application/epub+zip\",\"length\":61808297}},"
+        "\"data\":{\"key\":\"EP1\",\"version\":119,\"itemType\":\"attachment\","
+        "\"title\":\"EPUB\",\"parentItem\":\"BK1\",\"linkMode\":\"imported_url\","
+        "\"contentType\":\"application/epub+zip\",\"filename\":\"Gray - Numbers.epub\","
+        "\"md5\":\"930564dfe077c9cf72f2694b7d0d7a86\"}},"
+        "{\"key\":\"PD1\",\"data\":{\"key\":\"PD1\",\"itemType\":\"attachment\","
+        "\"contentType\":\"application/pdf\",\"filename\":\"x.pdf\"}},"
+        "{\"key\":\"EP2\",\"data\":{\"key\":\"EP2\",\"itemType\":\"attachment\","
+        "\"contentType\":\"application/octet-stream\",\"filename\":\"Y.EPUB\"}},"
+        "{\"key\":\"NT1\",\"data\":{\"key\":\"NT1\",\"itemType\":\"note\"}}]";
+    std::vector<ZoteroAttachment> a;
+    check("zotero: attachments parse (notes skipped)",
+          ZoteroApi::ParseAttachments(atts, a) && a.size() == 3);
+    check("zotero: attachment fields",
+          a.size() == 3 && a[0].key == "EP1" && a[0].parentKey == "BK1" &&
+              a[0].size == 61808297LL && a[0].version == 119 &&
+              a[0].md5 == "930564dfe077c9cf72f2694b7d0d7a86" &&
+              a[0].IsEpub() && !a[1].IsEpub() && a[1].size == -1);
+    check("zotero: .EPUB file name counts as epub", a.size() == 3 && a[2].IsEpub());
+    check("zotero: non-array body fails",
+          !ZoteroApi::ParseAttachments("{\"message\":\"Forbidden\"}", a));
+
+    const char *items =
+        "[{\"key\":\"BK1\",\"data\":{\"key\":\"BK1\",\"version\":5,\"itemType\":\"book\","
+        "\"title\":\"Numbers\",\"date\":\"1903\",\"collections\":[\"C1\"],"
+        "\"creators\":[{\"creatorType\":\"author\",\"firstName\":\"George\","
+        "\"lastName\":\"Gray\"}]}},"
+        "{\"key\":\"BK2\",\"data\":{\"key\":\"BK2\",\"title\":\"Two\",\"creators\":["
+        "{\"creatorType\":\"editor\",\"lastName\":\"Ed\"},"
+        "{\"creatorType\":\"author\",\"lastName\":\"Levine\"},"
+        "{\"creatorType\":\"author\",\"lastName\":\"Milgrom\"}]}},"
+        "{\"key\":\"BK3\",\"data\":{\"key\":\"BK3\",\"creators\":["
+        "{\"creatorType\":\"author\",\"name\":\"EBSCO\"},{\"lastName\":\"B\"},"
+        "{\"lastName\":\"C\"}]}}]";
+    std::vector<ZoteroItem> it;
+    check("zotero: items parse", ZoteroApi::ParseItems(items, it) && it.size() == 3);
+    check("zotero: item fields",
+          it.size() == 3 && it[0].title == "Numbers" && it[0].date == "1903" &&
+              it[0].creators == "Gray" && it[0].collections.size() == 1 &&
+              it[0].collections[0] == "C1");
+    check("zotero: creator summaries",
+          it.size() == 3 && it[1].creators == "Levine and Milgrom" &&
+              it[2].creators == "EBSCO et al.");
+
+    const char *cols =
+        "[{\"key\":\"C1\",\"meta\":{\"numItems\":7},\"data\":{\"key\":\"C1\","
+        "\"name\":\"Hermeneutics\",\"parentCollection\":false}},"
+        "{\"key\":\"C2\",\"data\":{\"key\":\"C2\",\"name\":\"Sub\","
+        "\"parentCollection\":\"C1\"}}]";
+    std::vector<ZoteroCollection> co;
+    check("zotero: collections parse",
+          ZoteroApi::ParseCollections(cols, co) && co.size() == 2 &&
+              co[0].numItems == 7 && co[0].parentKey.empty() &&
+              co[1].parentKey == "C1");
+
+    std::string hdr = "HTTP/1.1 200 OK\r\nTotal-Results: 237\r\n"
+                      "last-modified-version: 206\r\nX: y\r\n";
+    check("zotero: headers are read case-insensitively",
+          ZoteroApi::HeaderInt(hdr, "Total-Results", -1) == 237 &&
+              ZoteroApi::HeaderInt(hdr, "Last-Modified-Version", 0) == 206 &&
+              ZoteroApi::HeaderInt(hdr, "Missing", -1) == -1 &&
+              ZoteroApi::Header(hdr, "X") == "y");
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);
