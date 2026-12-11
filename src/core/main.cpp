@@ -997,6 +997,13 @@ static void drawLine(TextRenderer &tr, const LineInfo &L, int y,
 
 // ---------------------------------------------------------------------------
 
+// Free user memory (outside the C heap) in the log, to see what uses it.
+static void logFreeMemory(const char *where) {
+  DebugLogger::Log("Memory %s: %d KB free, largest block %d KB", where,
+                   (int)(sceKernelTotalFreeMemSize() / 1024),
+                   (int)(sceKernelMaxFreeMemSize() / 1024));
+}
+
 int main(int argc, char *argv[]) {
   printf("PSPReader: main() starting...\n");
   DebugLogger::Init();
@@ -1011,6 +1018,18 @@ int main(int argc, char *argv[]) {
                    (int)settings.theme);
 
   scePowerSetClockFrequency(333, 333, 166);
+  // With Zotero set up, load the Wi-Fi modules now, while the memory the
+  // heap leaves free is still there: later the app's threads and the
+  // system use most of it. This does not switch the radio on; that
+  // happens only when Zotero needs to connect.
+  logFreeMemory("at start");
+  {
+    ZoteroConfig zc;
+    std::string netErr;
+    if (ZoteroClient::LoadConfig(zc) && zc.Valid() && !Net::Init(netErr))
+      DebugLogger::Log("Net: early init failed: %s", netErr.c_str());
+  }
+  logFreeMemory("after network modules");
   // Opt-in Zotero connection test (zotero.txt "selftest = 1"): writes
   // zotero_selftest.txt. Does nothing without that file and line.
   ZoteroClient::RunSelfTest();
@@ -1020,8 +1039,10 @@ int main(int argc, char *argv[]) {
     printf("SDL_Init FAILED: %s\n", SDL_GetError());
     return 1;
   }
+  logFreeMemory("after SDL_Init");
   // Zotero downloads run on their own thread (only with zotero.txt).
   ZoteroService::Start();
+  logFreeMemory("after Zotero thread");
 
   SDL_Joystick *joy = nullptr;
   if (SDL_NumJoysticks() > 0) {
@@ -1335,6 +1356,7 @@ int main(int argc, char *argv[]) {
 
       if (input.TrianglePressed() && zotero.configured) {
         currentState = STATE_ZOTERO;
+        logFreeMemory("opening Zotero");
         zoteroScreen.Enter();
         continue;
       }
