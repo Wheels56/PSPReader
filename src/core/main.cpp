@@ -1215,6 +1215,8 @@ int main(int argc, char *argv[]) {
     // instead of writing to the Memory Stick on every page turn.
     if (isIdle && SettingsManager::Get().ProgressDirty())
       SettingsManager::Get().FlushProgress();
+    if (isIdle)
+      DebugLogger::Flush(); // HOME > Quit Game skips Close()
 
     // --- Frame Throttling ---
     if (currentPowerMode == POWER_MODE_SAVING) {

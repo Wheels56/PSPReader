@@ -80,13 +80,20 @@ bool Net::Init(std::string &err) {
   if (g_modules)
     return true;
   int rc;
+  // Free user memory, for the error message: loading the modules needs
+  // a free block of its own outside the C heap.
+  int freeKb = (int)(sceKernelTotalFreeMemSize() / 1024);
+  int largestKb = (int)(sceKernelMaxFreeMemSize() / 1024);
+  DebugLogger::Log("Net: free memory %d KB, largest block %d KB", freeKb,
+                   largestKb);
   if ((rc = LoadNetModule(PSP_MODULE_NET_COMMON, PSP_NET_MODULE_COMMON,
                           g_common)) < 0 ||
       (rc = LoadNetModule(PSP_MODULE_NET_INET, PSP_NET_MODULE_INET,
                           g_inet)) < 0) {
     UnloadNetModules(); // so the next try starts clean
-    char b[64];
-    snprintf(b, sizeof b, "network modules failed (0x%08X)", rc);
+    char b[96];
+    snprintf(b, sizeof b, "net modules 0x%08X, free %d/%d KB",
+             rc, largestKb, freeKb);
     err = b;
     return false;
   }
