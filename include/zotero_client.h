@@ -17,8 +17,9 @@ struct ZoteroLibrary {
 
 namespace ZoteroClient {
 
-// Reads zotero.txt next to EBOOT.PBP. False when missing or incomplete.
-bool LoadConfig(ZoteroConfig &out, const char *path = "zotero.txt");
+// Reads the plugin's settings (plugins/zotero/settings.txt). False when
+// missing or incomplete.
+bool LoadConfig(ZoteroConfig &out, const char *path);
 
 // Fetches collections, top-level items and EPUB attachments, 100 per
 // request. Needs Wi-Fi (Net::Connect) first.
@@ -31,8 +32,9 @@ bool DownloadFile(const ZoteroConfig &c, const ZoteroAttachment &a,
                   bool (*progress)(void *, long long, long long), void *ctx,
                   std::string &err);
 
-// The startup self-test (zotero.txt "selftest = 1" or "2"): connects,
-// fetches the library and writes zotero_selftest.txt. Blocks until done.
-void RunSelfTest();
+// The startup self-test (settings "selftest = 1" or "2"): connects,
+// fetches the library and writes selftest.txt in the plugin folder `dir`.
+// Blocks until done.
+void RunSelfTest(const std::string &dir);
 
 } // namespace ZoteroClient

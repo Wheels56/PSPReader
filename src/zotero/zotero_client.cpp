@@ -37,7 +37,7 @@ std::string Describe(const Http::Response &r) {
     return r.error;
   if (r.status == 403)
     return "Zotero refused the API key (403): check key and user in "
-           "zotero.txt";
+           "plugins/zotero/settings.txt";
   snprintf(b, sizeof b, "HTTP %ld", r.status);
   return b;
 }
@@ -127,18 +127,18 @@ bool LogProgress(void *ctx, long long done, long long total) {
 
 } // namespace
 
-void ZoteroClient::RunSelfTest() {
+void ZoteroClient::RunSelfTest(const std::string &dir) {
   ZoteroConfig c;
-  bool valid = LoadConfig(c);
+  bool valid = LoadConfig(c, (dir + "/settings.txt").c_str());
   if (c.selfTest == 0)
     return;
-  FILE *out = fopen("zotero_selftest.txt", "w");
+  FILE *out = fopen((dir + "/selftest.txt").c_str(), "w");
   if (!out)
     return;
   fprintf(out, "PSPReader Zotero self-test\n\n");
   std::string err;
   unsigned t0 = NowMs();
-  if (!Net::Connect(c.wifiProfile, 30000, err)) {
+  if (!Net::Connect(c.wifiProfile, 30000, err, Net::kClientZotero)) {
     fprintf(out, "Wi-Fi: FAILED: %s\n", err.c_str());
     fclose(out);
     return;
@@ -167,7 +167,7 @@ void ZoteroClient::RunSelfTest() {
 
   // 2. The library itself.
   if (!valid) {
-    fprintf(out, "\nzotero.txt has no valid key/user: library skipped.\n");
+    fprintf(out, "\nsettings.txt has no valid key/user: library skipped.\n");
   } else {
     ZoteroLibrary lib;
     t0 = NowMs();
@@ -218,6 +218,6 @@ void ZoteroClient::RunSelfTest() {
     }
   }
   fclose(out);
-  Net::Disconnect();
+  Net::Disconnect(Net::kClientZotero);
   DebugLogger::Log("Zotero self-test finished");
 }

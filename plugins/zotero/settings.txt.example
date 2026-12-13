@@ -1,4 +1,5 @@
-# PSPReader Zotero settings. Copy this file to zotero.txt next to EBOOT.PBP.
+# PSPReader's Zotero plugin. Copy this file to settings.txt in this folder
+# (PSP/GAME/PSPReader/plugins/zotero/settings.txt).
 # Create a key at https://www.zotero.org/settings/keys with "Allow library
 # access" (and "Allow write access" to send your reading position back to
 # Zotero), and copy your userID from the same page.

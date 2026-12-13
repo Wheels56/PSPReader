@@ -1,14 +1,15 @@
 #pragma once
 
-// The Zotero screen (Triangle on the library shelf): the EPUBs in your
-// Zotero library, filtered by collection with L/R. Cross downloads a
-// book (or reads one already on the PSP), Square cancels a download or
-// removes a downloaded book, Triangle checks Zotero for changes, Circle
-// goes back. Downloads keep going after the screen is closed.
+// The menu of a plugin that brings in books (remote_library.h): the EPUBs
+// in a library elsewhere, filtered by collection with L/R. Cross
+// downloads a book (or reads one already on the PSP), Square cancels a
+// download or removes a downloaded book, Triangle checks for changes,
+// Circle goes back. Downloads keep going after the screen is closed.
 
 #include "input_handler.h"
+#include "plugin.h"
+#include "remote_library.h"
 #include "text_renderer.h"
-#include "zotero_service.h"
 #include <SDL2/SDL.h>
 #include <set>
 #include <string>
@@ -18,17 +19,19 @@
 // 11x11 box at (x, y).
 enum PadButton { PAD_CROSS, PAD_CIRCLE, PAD_TRIANGLE, PAD_SQUARE };
 void DrawPadButton(SDL_Renderer *r, PadButton b, int x, int y);
+// A button symbol and its label in the footer; returns the x after it.
+int DrawPadHint(SDL_Renderer *r, TextRenderer &tr, PadButton b,
+                const char *label, int x, int y);
+// The shelf's backdrop: a dark blue gradient over the whole screen.
+void DrawShelfBackdrop(SDL_Renderer *r);
 
-class ZoteroScreen {
+class LibraryScreen {
 public:
-  struct Action {
-    enum Kind { NONE, BACK, OPEN } kind = NONE;
-    std::string path; // OPEN: the downloaded book
-  };
+  explicit LibraryScreen(RemoteLibrary &lib) : lib(lib) {}
 
   void Enter();
   void Leave();
-  Action Update(InputHandler &in);
+  PluginAction Update(InputHandler &in);
   void Render(SDL_Renderer *r, TextRenderer &tr, uint32_t frame);
 
 private:
@@ -36,7 +39,8 @@ private:
   void Note(const std::string &text, bool error = false);
   const ZoteroBook *Selected() const;
 
-  ZoteroService::Status st;
+  RemoteLibrary &lib;
+  RemoteLib::Status st;
   ZoteroShelf shelf;
   int shelfSerial = -1, filesSerial = -1, messageSerial = -1;
   std::vector<int> visible;       // indices into shelf.books

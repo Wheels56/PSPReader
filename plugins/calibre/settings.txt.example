@@ -1,0 +1,17 @@
+# PSPReader's Calibre plugin. Copy this file to settings.txt in this folder
+# (PSP/GAME/PSPReader/plugins/calibre/settings.txt).
+# In calibre, click "Connect/share > Start Content server"; it shows your
+# computer's address and port.
+
+server = 192.168.1.20:8080
+
+# Only when the server has more than one library (its name in calibre):
+# library = Calibre Library
+
+# Only when the server requires a username and password:
+# username = reader
+# password = secret
+
+# Which saved network connection to use (1 = the first in
+# Settings > Network Settings).
+wifi = 1

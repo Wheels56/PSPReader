@@ -19,3 +19,8 @@ thumbs/
 
 # Packaged releases
 dist/
+
+# A real plugin settings file (only the examples are kept)
+plugins/*/settings.txt
+plugins/*/*.cache
+plugins/*/positions.txt

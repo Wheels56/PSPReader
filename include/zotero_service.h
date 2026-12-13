@@ -4,10 +4,11 @@
 // joins Wi-Fi, refreshes the list of EPUBs and downloads books one at a
 // time from a queue. The screens read a copy of its status each frame.
 //
-// The list is cached in zotero_<user>.cache next to EBOOT.PBP, so it
+// The list is cached in plugins/zotero/zotero_<user>.cache, so it
 // shows at once and offline. Wi-Fi is turned off again once the queue is
 // empty and the Zotero screen is closed.
 
+#include "remote_library.h"
 #include "zotero_shelf.h"
 #include "zotero_sync.h"
 #include <map>
@@ -16,30 +17,17 @@
 
 namespace ZoteroService {
 
-enum Phase { IDLE, CONNECTING, LISTING, DOWNLOADING };
+// The status the library screen shows (remote_library.h).
+using RemoteLib::Phase;
+using RemoteLib::IDLE;
+using RemoteLib::CONNECTING;
+using RemoteLib::LISTING;
+using RemoteLib::DOWNLOADING;
+using Status = RemoteLib::Status;
 
-struct Status {
-  bool configured = false;   // zotero.txt has a key and user
-  Phase phase = IDLE;
-  bool online = false;
-  std::string message;       // last notable event or error, for the screen
-  bool messageIsError = false;
-  int messageSerial = 0;     // bumps with each new message
-  int shelfSerial = 0;       // bumps when the list changes
-  int filesSerial = 0;       // bumps when a book is added to or removed from books/
-  bool listed = false;       // listed from Zotero this session
-  bool canWrite = false;     // the key may send positions to Zotero
-  int positionsSent = 0;     // bumps each time Zotero accepts a position
-  std::string current;       // key being downloaded
-  long long done = 0, total = -1;
-  std::vector<std::string> queue;            // keys waiting to download
-  std::map<std::string, std::string> failed; // key -> why the last try failed
-  bool Busy() const { return phase != IDLE || !queue.empty(); }
-  bool Pending(const std::string &key) const;
-};
-
-// Reads zotero.txt and the cache and starts the thread. Call once.
-void Start();
+// Reads `dir`/settings.txt and the cache kept in `dir` (the plugin's
+// folder) and starts the thread. Call once.
+void Start(const std::string &dir);
 // Stops the thread, cancelling a download (at exit). False if it was
 // still busy after timeoutMs: then leave the network as it is.
 bool Stop(int timeoutMs = 5000);
