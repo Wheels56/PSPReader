@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-// zotero.txt next to EBOOT.PBP, one "name = value" per line, # comments:
+// plugins/zotero/settings.txt, one "name = value" per line, # comments:
 //   key = <API key from zotero.org/settings/keys>
 //   user = <numeric userID shown on that page>
 //   wifi = 1          (which saved network connection to use, 1-based)

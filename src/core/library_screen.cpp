@@ -1,4 +1,4 @@
-#include "zotero_screen.h"
+#include "library_screen.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -42,15 +42,27 @@ void Fill(SDL_Renderer *r, int x, int y, int w, int h, Uint8 R, Uint8 G,
   SDL_RenderFillRect(r, &rc);
 }
 
-// A button symbol and its label; returns the x after it.
 int Hint(SDL_Renderer *r, TextRenderer &tr, PadButton b, const char *label,
          int x, int y) {
+  return DrawPadHint(r, tr, b, label, x, y);
+}
+
+} // namespace
+
+int DrawPadHint(SDL_Renderer *r, TextRenderer &tr, PadButton b,
+                const char *label, int x, int y) {
   DrawPadButton(r, b, x, y + 4);
   tr.RenderText(label, x + 16, y, 0xFFCCCCCC, TextStyle::SMALL);
   return x + 16 + tr.MeasureTextWidth(label, TextStyle::SMALL) + 18;
 }
 
-} // namespace
+void DrawShelfBackdrop(SDL_Renderer *r) {
+  for (int i = 0; i < 272; i++) {
+    SDL_SetRenderDrawColor(r, 10 + i * 20 / 272, 10 + i * 20 / 272,
+                           25 + i * 30 / 272, 255);
+    SDL_RenderDrawLine(r, 0, i, 480, i);
+  }
+}
 
 void DrawPadButton(SDL_Renderer *r, PadButton b, int x, int y) {
   switch (b) {
@@ -90,31 +102,31 @@ void DrawPadButton(SDL_Renderer *r, PadButton b, int x, int y) {
   }
 }
 
-void ZoteroScreen::Enter() {
-  ZoteroService::SetScreenOpen(true);
-  st = ZoteroService::GetStatus();
+void LibraryScreen::Enter() {
+  lib.SetScreenOpen(true);
+  st = lib.GetStatus();
   messageSerial = st.messageSerial; // only new events become notes
   note.clear();
   confirmKey.clear();
   Sync();
 }
 
-void ZoteroScreen::Leave() { ZoteroService::SetScreenOpen(false); }
+void LibraryScreen::Leave() { lib.SetScreenOpen(false); }
 
-void ZoteroScreen::Note(const std::string &text, bool error) {
+void LibraryScreen::Note(const std::string &text, bool error) {
   note = text;
   noteError = error;
   noteUntil = SDL_GetTicks() + 4000;
 }
 
-const ZoteroBook *ZoteroScreen::Selected() const {
+const ZoteroBook *LibraryScreen::Selected() const {
   if (sel < 0 || sel >= (int)visible.size())
     return nullptr;
   return &shelf.books[visible[sel]];
 }
 
-void ZoteroScreen::Sync() {
-  st = ZoteroService::GetStatus();
+void LibraryScreen::Sync() {
+  st = lib.GetStatus();
   if (st.messageSerial != messageSerial) {
     messageSerial = st.messageSerial;
     if (!st.message.empty())
@@ -126,7 +138,7 @@ void ZoteroScreen::Sync() {
     keep = b->key;
   if (st.shelfSerial != shelfSerial) {
     shelfSerial = st.shelfSerial;
-    shelf = ZoteroService::GetShelf();
+    shelf = lib.GetShelf();
     if (filter >= (int)shelf.collections.size())
       filter = -1;
     rebuild = true;
@@ -135,7 +147,7 @@ void ZoteroScreen::Sync() {
     filesSerial = st.filesSerial;
     onPsp.clear();
     for (const ZoteroBook &b : shelf.books)
-      if (ZoteroService::IsDownloaded(b.key))
+      if (lib.IsDownloaded(b.key))
         onPsp.insert(b.key);
   }
   if (rebuild) {
@@ -147,11 +159,11 @@ void ZoteroScreen::Sync() {
   }
 }
 
-ZoteroScreen::Action ZoteroScreen::Update(InputHandler &in) {
-  Action act;
+PluginAction LibraryScreen::Update(InputHandler &in) {
+  PluginAction act;
   Sync();
   if (in.CirclePressed() || in.StartPressed()) {
-    act.kind = Action::BACK;
+    act.kind = PluginAction::BACK;
     return act;
   }
   if (!st.configured)
@@ -181,8 +193,8 @@ ZoteroScreen::Action ZoteroScreen::Update(InputHandler &in) {
     sel = 0;
 
   if (in.TrianglePressed()) {
-    ZoteroService::Refresh();
-    Note("Checking Zotero for changes");
+    lib.Refresh();
+    Note(std::string("Checking ") + lib.Name() + " for changes");
   }
 
   const ZoteroBook *b = Selected();
@@ -197,28 +209,27 @@ ZoteroScreen::Action ZoteroScreen::Update(InputHandler &in) {
       incompatibleKey = b->key;
       incompatibleUntil = SDL_GetTicks() + 3000;
     } else if (here && !pending) {
-      act.kind = Action::OPEN;
-      act.path = Shelf::LocalPath(b->key);
+      act.kind = PluginAction::OPEN;
+      act.path = lib.LocalPath(b->key);
     } else if (pending) {
       Note("Already downloading");
     } else if (!b->Uploaded()) {
-      Note("This file is not in Zotero storage yet: sync it from Zotero "
-           "on your computer",
-           true);
+      Note(lib.NotUploadedHint(), true);
     } else {
-      ZoteroService::Download(b->key);
+      lib.Download(b->key);
     }
   }
   if (in.SquarePressed()) {
     if (pending) {
-      ZoteroService::Cancel(b->key);
+      lib.Cancel(b->key);
       Note("Download cancelled");
     } else if (here) {
       uint32_t now = SDL_GetTicks();
       if (confirmKey == b->key && now < confirmUntil) {
         confirmKey.clear();
-        if (ZoteroService::Remove(b->key))
-          Note("Removed from the PSP. It is still in Zotero.");
+        if (lib.Remove(b->key))
+          Note(std::string("Removed from the PSP. It is still in ") +
+               lib.Name() + ".");
         else
           Note("Could not remove the file", true);
         Sync();
@@ -231,28 +242,23 @@ ZoteroScreen::Action ZoteroScreen::Update(InputHandler &in) {
   return act;
 }
 
-void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
-                          uint32_t frame) {
-  // Same backdrop as the library shelf.
-  for (int i = 0; i < 272; i++) {
-    SDL_SetRenderDrawColor(r, 10 + i * 20 / 272, 10 + i * 20 / 272,
-                           25 + i * 30 / 272, 255);
-    SDL_RenderDrawLine(r, 0, i, 480, i);
-  }
+void LibraryScreen::Render(SDL_Renderer *r, TextRenderer &tr,
+                           uint32_t frame) {
+  DrawShelfBackdrop(r); // same as the library shelf
   SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
   uint32_t now = SDL_GetTicks();
 
   // Header: title, collection filter, connection state.
-  tr.RenderText("Zotero", 40, 14, kWhite, TextStyle::SMALL, 0.0f, FACE_BOLD);
+  tr.RenderText(lib.Name(), 40, 14, kWhite, TextStyle::SMALL, 0.0f, FACE_BOLD);
   const char *state = "Offline";
   switch (st.phase) {
-  case ZoteroService::CONNECTING:
+  case RemoteLib::CONNECTING:
     state = "Joining Wi-Fi\xE2\x80\xA6";
     break;
-  case ZoteroService::LISTING:
+  case RemoteLib::LISTING:
     state = "Updating\xE2\x80\xA6";
     break;
-  case ZoteroService::DOWNLOADING:
+  case RemoteLib::DOWNLOADING:
     state = "Downloading";
     break;
   default:
@@ -261,7 +267,7 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
   }
   int sw = tr.MeasureTextWidth(state, TextStyle::SMALL);
   tr.RenderText(state, 440 - sw, 14,
-                st.phase != ZoteroService::IDLE ? kOrange : kGray,
+                st.phase != RemoteLib::IDLE ? kOrange : kGray,
                 TextStyle::SMALL);
   if (!shelf.collections.empty()) {
     std::string name = filter < 0 ? "All books" : shelf.collections[filter].name;
@@ -281,16 +287,16 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
   // Empty states.
   const char *empty = nullptr, *emptySub = nullptr;
   if (!st.configured) {
-    empty = "Connect PSPReader to your Zotero library";
-    emptySub = "Put zotero.txt with your API key next to EBOOT.PBP (see README)";
+    empty = "This plugin is not set up yet";
+    emptySub = lib.SetupHint();
   } else if (shelf.books.empty() && st.Busy()) {
-    empty = st.phase == ZoteroService::CONNECTING ? "Joining Wi-Fi\xE2\x80\xA6"
+    empty = st.phase == RemoteLib::CONNECTING ? "Joining Wi-Fi\xE2\x80\xA6"
                                                   : "Loading your library\xE2\x80\xA6";
   } else if (shelf.books.empty() && st.listed) {
-    empty = "No EPUBs in your Zotero library";
-    emptySub = "Attach EPUB files to items in Zotero, then press Triangle";
+    empty = "No EPUBs in this library";
+    emptySub = lib.EmptyHint();
   } else if (shelf.books.empty()) {
-    empty = "Your Zotero library is not loaded yet";
+    empty = "The library is not loaded yet";
     emptySub = "Press Triangle to try again";
   } else if (visible.empty()) {
     empty = "No EPUBs in this collection";
@@ -325,7 +331,7 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     if (downloading) {
       long long total = st.total > 0 ? st.total : b.size;
       int pct = total > 0 ? (int)(st.done * 100 / total) : 0;
-      if (st.phase != ZoteroService::DOWNLOADING)
+      if (st.phase != RemoteLib::DOWNLOADING)
         status = "Starting";
       else
         status = std::to_string(std::min(99, std::max(0, pct))) + "%";
@@ -393,7 +399,7 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
   } else if (!note.empty() && now < noteUntil) {
     line = note;
     lineColor = noteError ? kRed : 0xFFDDDDDD;
-  } else if (b && st.current == b->key && st.phase == ZoteroService::DOWNLOADING) {
+  } else if (b && st.current == b->key && st.phase == RemoteLib::DOWNLOADING) {
     long long total = st.total > 0 ? st.total : b->size;
     line = "Downloading " + Shelf::FormatSize(st.done) + " of " +
            Shelf::FormatSize(total);
@@ -401,7 +407,7 @@ void ZoteroScreen::Render(SDL_Renderer *r, TextRenderer &tr,
     line = st.failed.at(b->key);
     lineColor = kRed;
   } else if (b && !b->Uploaded() && !onPsp.count(b->key)) {
-    line = "Not in Zotero storage yet: sync it from Zotero on your computer";
+    line = lib.NotUploadedHint();
   } else if (st.configured && !shelf.books.empty()) {
     char buf[64];
     snprintf(buf, sizeof buf, "%d book%s  \xC2\xB7  %d on this PSP", n,

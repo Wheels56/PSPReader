@@ -28,20 +28,26 @@ PSPReader is a C++/SDL2 homebrew app for reading EPUB books on real PSP hardware
     -   HTML entities are decoded, curly quotes, punctuation and styled words stay glued together, and soft hyphens and zero-width spaces are handled.
 -   **Four themes**: Sepia (default), Light, Gray and Night, each with tuned text, secondary and accent colors.
 
-### Your Zotero library over Wi-Fi
+### Plugins: Zotero and Calibre over Wi-Fi
 
-Zotero support comes in the **PSPReader+Zotero** package. The plain **PSPReader** package leaves it out: no Wi-Fi code at all, a smaller EBOOT and more memory for books.
+Plugins come in the **PSPReader+Plugins** package. The plain **PSPReader** package leaves them out: no Wi-Fi code at all, a smaller EBOOT and more memory for books.
 
--   **Download books like a Kindle**: Triangle on the shelf opens your Zotero library: every EPUB in My Library, with title, author, year and size. Pick one and press Cross to download just that book. It appears on the shelf as soon as it is done.
--   **Keeps going in the background**: downloads queue up and continue while you read. Progress shows on the Zotero screen and in the library header, and Square cancels.
--   **Collections**: L and R show one Zotero collection at a time.
--   **Safe with big files**: books stream straight to the Memory Stick, are checked against Zotero's MD5 and are kept only when complete. PSPReader checks for free space first.
+Triangle on the shelf opens **Plugins**, a list of the plugins you have switched on. Cross opens one. A plugin is switched on by its folder in `PSPReader/plugins/`. [docs/PLUGINS.md](docs/PLUGINS.md) covers setting them up and writing new ones.
+
+-   **Zotero**: every EPUB in your Zotero library (My Library), with title, author, year and size, filtered by collection with L/R.
+-   **Calibre**: every EPUB in your calibre library, from calibre's Content server on your home network, filtered by tag with L/R.
+
+Both work the same way:
+
+-   **Download books like a Kindle**: pick a book and press Cross to download just that one. It appears on the shelf as soon as it is done.
+-   **Keeps going in the background**: downloads queue up and continue while you read. Progress shows in the plugin and in the library header, and Square cancels.
+-   **Safe with big files**: books stream straight to the Memory Stick and are kept only when complete (Zotero's are also checked against its MD5). PSPReader checks for free space first.
 -   **Works offline too**: the list is cached, so it shows at once, and Wi-Fi is switched off again when nothing needs it.
--   **Removing a download** (Square, twice) frees the space on the PSP and leaves the book in Zotero.
--   **Scanned books are spotted before you download them**: EPUBs that are only page images (with next to no text in Zotero's index) are greyed out, and Cross says "Incompatible EPUB Format".
--   **Your place follows you**: a book from Zotero opens where you last read it in Zotero's reader, with a "Moved to your place from Zotero" note. When you leave a book, PSPReader sends its page back in the background, so Zotero on your computer opens there too. Positions are EPUB CFIs, the format Zotero uses, matched to the first word on the page.
+-   **Removing a download** (Square, twice) frees the space on the PSP and leaves the book in the library.
+-   **Your place follows you**: a book opens where you last read it on your computer (in Zotero's reader, or calibre's browser viewer), with a "Moved to your place from …" note. When you leave a book, PSPReader sends its page back in the background and shows "Place saved to …". Positions are EPUB CFIs, matched to the first word on the page.
+-   **Scanned books are spotted before you download them** (Zotero): EPUBs that are only page images are greyed out, and Cross says "Incompatible EPUB Format".
 
-See [Connecting Zotero](#connecting-zotero) to set it up.
+See [Setting up plugins](#setting-up-plugins).
 
 ### Platform
 
@@ -63,7 +69,7 @@ See [Connecting Zotero](#connecting-zotero) to set it up.
 
 1.  Download the latest release from the [GitHub Releases page](https://github.com/Wheels56/PSPReader/releases/latest), or build it yourself with the PSP toolchain. There are two packages:
     -   `PSPReader-vX.Y.Z.zip`: the reader on its own. It never uses Wi-Fi.
-    -   `PSPReader-Zotero-vX.Y.Z.zip`: **PSPReader+Zotero**, the same reader plus downloads and reading-position sync with your Zotero library over Wi-Fi.
+    -   `PSPReader-Plugins-vX.Y.Z.zip`: **PSPReader+Plugins**, the same reader plus the Zotero and Calibre plugins: downloads and reading-position sync over Wi-Fi.
 
     Both install to the same folder and share your books, settings and progress, so you can switch at any time by copying the other package over it.
 2.  Copy the `PSPReader` folder (containing `EBOOT.PBP`, `fonts/`, `hyph/` and `assets/`) to `PSP/GAME/` on your Memory Stick.
@@ -72,16 +78,18 @@ See [Connecting Zotero](#connecting-zotero) to set it up.
 
 Upgrading from 1.x (PSP-BookReader): move `books/`, `config.bin` and `progress.bin` from `PSP/GAME/PSP-BookReader` into `PSP/GAME/PSPReader`. Your settings and last position are migrated automatically on first launch.
 
-## Connecting Zotero
+## Setting up plugins
 
-This needs the PSPReader+Zotero package. PSPReader reads your library with a Zotero API key.
+This needs the PSPReader+Plugins package. Each plugin has a folder in `PSP/GAME/PSPReader/plugins/` with a `settings.txt.example`. Copy it to `settings.txt` in the same folder and fill it in. A plugin is on while its folder is there, so delete the folders of plugins you don't want. Set up Wi-Fi in the PSP's Settings > Network Settings first.
 
-1.  On the PSP, set up your Wi-Fi in Settings > Network Settings.
-2.  Sign in at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and create a new private key. Tick "Allow library access". To send your reading position back to Zotero, also tick "Allow write access"; PSPReader only ever writes reading positions with it. Without write access, positions still come from Zotero to the PSP, just not the other way.
-3.  Copy `zotero.txt.example` to `PSP/GAME/PSPReader/zotero.txt` and fill in the key and the userID shown on that page ("Your userID for use in API calls").
-4.  Make sure `cacert.pem` is next to `EBOOT.PBP` (it is in the release). It holds the certificates PSPReader uses to check it is really talking to Zotero.
+-   **Zotero**: create a private key at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) with "Allow library access", and "Allow write access" if you want your reading position sent back (PSPReader only ever writes reading positions with it). Fill in `key` and `user` (the userID on that page). Only EPUBs in Zotero storage can be downloaded; a book shows "Not synced" until Zotero has uploaded it.
+-   **Calibre**: in calibre, click Connect/share > Start Content server, and put the address it shows in `server` (for example `192.168.1.20:8080`). Add `username` and `password` if the server requires them, and `library` if it has more than one.
 
-Only EPUB files stored in Zotero storage can be downloaded: linked files on your computer are not uploaded to zotero.org, and a book shows "Not synced" until Zotero has uploaded it.
+`plugins/cacert.pem` holds the certificates PSPReader uses to check that a secure (https) server is the real one; it is in the release.
+
+**Upgrading from 2.2:** your `zotero.txt`, its cache files and `cacert.pem` move into `plugins/` by themselves the first time 2.3 starts.
+
+Full details, and how to write a plugin: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 The logo and XMB art (`assets/logo.png`, `ICON0.PNG`, `PIC1.PNG`) are generated by `python tools/make_logo.py`.
 
@@ -94,20 +102,28 @@ The logo and XMB art (`assets/logo.png`, `ICON0.PNG`, `PIC1.PNG`) are generated 
 | Left / Right | Choose a book |
 | L / R | Jump four books |
 | Cross | Open the book where you left off |
-| Triangle | Your Zotero library (when `zotero.txt` is set up) |
+| Triangle | Plugins (PSPReader+Plugins) |
 | Select | Settings |
 | Start | Quit |
 
-**On the Zotero screen**
+**On the Plugins list**
+
+| Button | Action |
+| :--- | :--- |
+| Up / Down | Choose a plugin |
+| Cross | Open it |
+| Circle | Back to the library |
+
+**In the Zotero or Calibre plugin**
 
 | Button | Action |
 | :--- | :--- |
 | Up / Down | Choose a book (Left / Right jump a page) |
-| L / R | Show one collection, or all books |
+| L / R | Show one collection (Zotero) or tag (Calibre), or all books |
 | Cross | Download the book, or read it once it is on the PSP |
 | Square | Cancel a download, or remove a downloaded book (press twice) |
-| Triangle | Check Zotero for changes |
-| Circle | Back to the library |
+| Triangle | Check the library for changes |
+| Circle | Back to the Plugins list |
 
 **While reading**
 
@@ -161,20 +177,24 @@ Everything sits next to `EBOOT.PBP`, so it travels with the app folder:
 | `progress.dat` | Your place in each book, one line per book (plain text) |
 | `bookmarks.dat` | Your bookmarks, one per line with a snippet (plain text) |
 | `books/library.cache` | Cached book details, so the library opens fast |
-| `zotero.txt` | Your Zotero API key and userID (keep this file private) |
-| `zotero_<userID>.cache` | The list of EPUBs in your Zotero library, for offline use |
-| `zotero_<userID>.positions` | Reading positions shared with Zotero, and any waiting to be sent |
+| `plugins/zotero/settings.txt` | Your Zotero API key and userID (keep this file private) |
+| `plugins/zotero/zotero_<userID>.cache` | The list of EPUBs in your Zotero library, for offline use |
+| `plugins/zotero/zotero_<userID>.positions` | Reading positions shared with Zotero, and any waiting to be sent |
+| `plugins/calibre/settings.txt` | Your calibre server, and its login if it has one (keep this file private) |
+| `plugins/calibre/library.cache` | The list of EPUBs in your calibre library, for offline use |
+| `plugins/calibre/positions.txt` | Which of calibre's reading positions PSPReader has already used or passed |
 | `debug.log` | A log for troubleshooting, written only while a file named `debug.txt` is in the PSPReader folder (off by default, to save battery) |
 | `books/zotero-<key>.epub` | Books downloaded from Zotero, named by their Zotero attachment key |
-| `cacert.pem` | Root certificates for HTTPS (Amazon, Let's Encrypt), built by `tools/make_cacert.py` |
+| `books/calibre-<id>.epub` | Books downloaded from calibre, named by their calibre book id |
+| `plugins/cacert.pem` | Root certificates for HTTPS (Amazon, Let's Encrypt), built by `tools/make_cacert.py` |
 
 ## Building
 
 You need the [PSPDEV](https://pspdev.github.io/) toolchain with SDL2, SDL2_ttf and SDL2_image installed (`psp-pacman`). pugixml and miniz are vendored in `lib/`.
 
 ```sh
-make                      # builds EBOOT.PBP (PSPReader+Zotero)
-make ZOTERO=0             # builds PSPReader without Zotero (make clean between the two)
+make                      # builds EBOOT.PBP (PSPReader+Plugins)
+make PLUGINS=0            # builds PSPReader without plugins (make clean between the two)
 wsl -- bash build.sh      # the same, from Windows via WSL
 make host-test            # unit tests + 20,000-run fuzz pass (no PSP SDK needed)
 python tools/make_logo.py # redraws assets/logo.png, ICON0.PNG and PIC1.PNG
@@ -203,7 +223,7 @@ The host tests build the HTML extractor, layout helpers, hyphenator and font cat
   - No debug log is written unless you ask for one with `debug.txt`.
 - **Power.**
   - The CPU runs at 333 MHz for heavy one-off work (scanning the library, opening a book), 222 MHz while you're pressing buttons, and drops to 66 MHz two seconds after you settle on a page, which is most of your reading time. The speed is chosen after the frame's button presses are read, so the work a press starts never runs at 66 MHz.
-  - The CPU runs at 333 MHz while Zotero is working (secure connections are heavy work for the PSP), and Wi-Fi is switched off as soon as nothing needs it. Connections are reused between requests, so the slow part of a secure connection happens about once per session.
+  - The CPU runs at 333 MHz while a plugin is working (secure connections are heavy work for the PSP), and Wi-Fi is switched off as soon as no plugin needs it. Connections are reused between requests, so the slow part of a secure connection happens about once per session.
   - The main loop slows its polling when nothing is happening.
 - **TATE mode.** Rotation is handled with logical coordinates and a remapped D-pad, so every screen works sideways.
 

@@ -1,9 +1,15 @@
 #pragma once
 
-// Wi-Fi and HTTPS for the PSP. Wi-Fi uses a network connection already
+// Wi-Fi and HTTP(S) for the PSP. Wi-Fi uses a network connection already
 // saved in the PSP's Network Settings; HTTPS is libcurl over mbedTLS,
-// checking certificates against cacert.pem next to EBOOT.PBP.
+// checking certificates against plugins/cacert.pem (or cacert.pem next to
+// EBOOT.PBP, where releases before plugins kept it).
+//
+// Several plugins may use the network at once, each from its own thread:
+// Wi-Fi stays up while any of them holds it (Connect/Disconnect take the
+// caller's client bit), and requests may run in parallel.
 
+#include "net_login.h"
 #include <string>
 #include <vector>
 
@@ -12,19 +18,24 @@ namespace Net {
 // Loads the network modules once. Safe to call again.
 bool Init(std::string &err);
 // Joins saved network connection `profile` (1-based, as listed in the
-// PSP's Network Settings), waiting up to timeoutMs for an IP address.
-bool Connect(int profile, int timeoutMs, std::string &err);
+// PSP's Network Settings), waiting up to timeoutMs for an IP address, on
+// behalf of `client` (one bit per user of the network, kClient*).
+bool Connect(int profile, int timeoutMs, std::string &err, unsigned client);
 bool IsConnected();
+const unsigned kClientZotero = 1, kClientCalibre = 2;
 // Diagnostics: a plain-HTTP HEAD over a raw socket, logging what the
 // socket calls return. Appends a report to `out`.
 void ProbeSocket(const std::string &host, std::string &out);
-void Disconnect();
+// `client` no longer needs Wi-Fi; it goes off when no client does.
+void Disconnect(unsigned client);
 // Disconnects and unloads everything (at exit).
 void Shutdown();
 
 } // namespace Net
 
 namespace Http {
+
+// Headers may include a login (net_login.h).
 
 struct Response {
   long status = 0;

@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <mbedtls/md5.h>
 #include <mbedtls/x509_crt.h>
+#include <SDL2/SDL.h>
 #include <pspkernel.h>
 #include <pspnet.h>
 #include <pspnet_apctl.h>
@@ -79,23 +80,57 @@ bool g_curl = false;
 // come from one thread at a time (the self-test runs before the Zotero
 // worker starts), so the share needs no lock callbacks.
 CURLSH *g_share = nullptr;
+// Locks for the share's data (plugins run requests on their own threads),
+// for the Wi-Fi state and for the DNS cache.
+SDL_mutex *g_shareMu[CURL_LOCK_DATA_LAST] = {};
+SDL_mutex *g_netMu = nullptr;
+SDL_mutex *g_dnsMu = nullptr;
+unsigned g_clients = 0; // the clients holding Wi-Fi
+
+void ShareLock(CURL *, curl_lock_data data, curl_lock_access, void *) {
+  if (data >= 0 && data < CURL_LOCK_DATA_LAST && g_shareMu[data])
+    SDL_LockMutex(g_shareMu[data]);
+}
+void ShareUnlock(CURL *, curl_lock_data data, void *) {
+  if (data >= 0 && data < CURL_LOCK_DATA_LAST && g_shareMu[data])
+    SDL_UnlockMutex(g_shareMu[data]);
+}
 
 void NewShare() {
   if (g_share)
     curl_share_cleanup(g_share);
   g_share = curl_share_init();
   if (g_share) {
+    for (int i = 0; i < CURL_LOCK_DATA_LAST; i++)
+      if (!g_shareMu[i])
+        g_shareMu[i] = SDL_CreateMutex();
+    curl_share_setopt(g_share, CURLSHOPT_LOCKFUNC, ShareLock);
+    curl_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, ShareUnlock);
     curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
     curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
   }
 }
 bool g_connected = false;
 bool g_trace = false;
-const char *kCaFile = "cacert.pem";
+// The certificate bundle: plugins/cacert.pem, or where 2.2 kept it.
+const char *CaFile() {
+  static const char *path = nullptr;
+  if (!path) {
+    FILE *f = fopen("plugins/cacert.pem", "rb");
+    path = f ? "plugins/cacert.pem" : "cacert.pem";
+    if (f)
+      fclose(f);
+  }
+  return path;
+}
 const char *kUserAgent = "PSPReader/2.2 (PSP; libcurl)";
 } // namespace
 
 bool Net::Init(std::string &err) {
+  if (!g_netMu) {
+    g_netMu = SDL_CreateMutex();
+    g_dnsMu = SDL_CreateMutex();
+  }
   if (g_modules)
     return true;
   int rc;
@@ -143,11 +178,11 @@ bool Net::Init(std::string &err) {
     // Check the bundled roots once: a bad cacert.pem fails every request.
     mbedtls_x509_crt ca;
     mbedtls_x509_crt_init(&ca);
-    int prc = mbedtls_x509_crt_parse_file(&ca, kCaFile);
+    int prc = mbedtls_x509_crt_parse_file(&ca, CaFile());
     int n = 0;
     for (mbedtls_x509_crt *x = &ca; x && x->raw.len; x = x->next)
       n++;
-    DebugLogger::Log("Net: %s: %d roots loaded (rc %d)", kCaFile, n, prc);
+    DebugLogger::Log("Net: %s: %d roots loaded (rc %d)", CaFile(), n, prc);
     mbedtls_x509_crt_free(&ca);
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
@@ -158,11 +193,26 @@ bool Net::Init(std::string &err) {
   return true;
 }
 
-bool Net::Connect(int profile, int timeoutMs, std::string &err) {
+namespace {
+// Joins Wi-Fi; called with g_netMu held.
+bool ConnectLocked(int profile, int timeoutMs, std::string &err);
+} // namespace
+
+bool Net::Connect(int profile, int timeoutMs, std::string &err,
+                  unsigned client) {
   if (!Init(err))
     return false;
-  if (g_connected)
-    return true;
+  SDL_LockMutex(g_netMu);
+  bool ok = (g_connected && IsConnected()) ||
+            ConnectLocked(profile, timeoutMs, err);
+  if (ok)
+    g_clients |= client;
+  SDL_UnlockMutex(g_netMu);
+  return ok;
+}
+
+namespace {
+bool ConnectLocked(int profile, int timeoutMs, std::string &err) {
   if (sceUtilityCheckNetParam(profile) != 0) {
     char b[96];
     snprintf(b, sizeof b,
@@ -204,6 +254,7 @@ bool Net::Connect(int profile, int timeoutMs, std::string &err) {
   err = started ? "could not join the network" : "timed out joining network";
   return false;
 }
+} // namespace
 
 bool Net::IsConnected() {
   if (!g_connected)
@@ -215,17 +266,24 @@ bool Net::IsConnected() {
   return g_connected;
 }
 
-void Net::Disconnect() {
-  if (g_connected) {
-    sceNetApctlDisconnect();
-    if (g_curl)
-      NewShare(); // its sockets died with the link
+void Net::Disconnect(unsigned client) {
+  if (!g_netMu)
+    return;
+  SDL_LockMutex(g_netMu);
+  g_clients &= ~client;
+  if (g_clients == 0) {
+    if (g_connected) {
+      sceNetApctlDisconnect();
+      if (g_curl)
+        NewShare(); // its sockets died with the link
+    }
+    g_connected = false;
   }
-  g_connected = false;
+  SDL_UnlockMutex(g_netMu);
 }
 
 void Net::Shutdown() {
-  Disconnect();
+  Disconnect(~0u);
   if (g_curl) {
     if (g_share)
       curl_share_cleanup(g_share);
@@ -383,11 +441,21 @@ std::map<std::string, std::string> g_dns;
 } // namespace
 
 bool ResolveHost(const std::string &host, std::string &ip) {
-  auto it = g_dns.find(host);
-  if (it != g_dns.end()) {
-    ip = it->second;
+  struct in_addr literal;
+  if (inet_aton(host.c_str(), &literal)) { // already an address
+    ip = host;
     return true;
   }
+  if (g_dnsMu)
+    SDL_LockMutex(g_dnsMu);
+  auto it = g_dns.find(host);
+  bool cached = it != g_dns.end();
+  if (cached)
+    ip = it->second;
+  if (g_dnsMu)
+    SDL_UnlockMutex(g_dnsMu);
+  if (cached)
+    return true;
   static char buf[1024];
   int rid = -1;
   if (sceNetResolverCreate(&rid, buf, sizeof buf) < 0)
@@ -404,7 +472,11 @@ bool ResolveHost(const std::string &host, std::string &ip) {
   char dotted[16];
   snprintf(dotted, sizeof dotted, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
   ip = dotted;
+  if (g_dnsMu)
+    SDL_LockMutex(g_dnsMu);
   g_dns[host] = ip;
+  if (g_dnsMu)
+    SDL_UnlockMutex(g_dnsMu);
   DebugLogger::Log("Net: %s -> %s", host.c_str(), dotted);
   return true;
 }
@@ -417,6 +489,28 @@ std::string HostOf(const std::string &url) {
   a = a == std::string::npos ? 0 : a + 3;
   size_t b = url.find_first_of("/?#:", a);
   return url.substr(a, b == std::string::npos ? std::string::npos : b - a);
+}
+
+// The port a URL connects to: given, or 443 / 80 for https / http.
+std::string PortOf(const std::string &url) {
+  size_t a = url.find("://");
+  bool https = url.compare(0, 8, "https://") == 0;
+  a = a == std::string::npos ? 0 : a + 3;
+  size_t colon = url.find(':', a), end = url.find_first_of("/?#", a);
+  if (colon != std::string::npos && (end == std::string::npos || colon < end))
+    return url.substr(colon + 1, end == std::string::npos ? std::string::npos
+                                                          : end - colon - 1);
+  return https ? "443" : "80";
+}
+
+// "/users/1/items" of "https://host:8080/users/1/items?x": for the log.
+std::string PathOf(const std::string &url) {
+  size_t a = url.find("://");
+  a = a == std::string::npos ? 0 : a + 3;
+  size_t p = url.find('/', a);
+  if (p == std::string::npos)
+    return "/";
+  return url.substr(p, url.find('?', p) - p);
 }
 
 // One GET with redirects followed by hand, so the request headers (the
@@ -438,9 +532,14 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       return false;
     }
     struct curl_slist *list = nullptr;
+    std::string login;
     if (HostOf(target) == keyHost)
-      for (const std::string &h : headers)
-        list = curl_slist_append(list, h.c_str());
+      for (const std::string &h : headers) {
+        if (h.compare(0, strlen(kLoginHeader), kLoginHeader) == 0)
+          login = h.substr(strlen(kLoginHeader));
+        else
+          list = curl_slist_append(list, h.c_str());
+      }
     // Pre-resolved address for this host (see ResolveHost).
     struct curl_slist *resolve = nullptr;
     std::string host = HostOf(target), ip;
@@ -450,7 +549,8 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       r.error = "cannot find " + host + " (DNS)";
       return false;
     }
-    resolve = curl_slist_append(resolve, (host + ":443:" + ip).c_str());
+    resolve = curl_slist_append(
+        resolve, (host + ":" + PortOf(target) + ":" + ip).c_str());
     curl_easy_setopt(c, CURLOPT_RESOLVE, resolve);
     char errbuf[CURL_ERROR_SIZE] = {0};
     r.headers.clear();
@@ -467,8 +567,14 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, list);
     curl_easy_setopt(c, CURLOPT_USERAGENT, kUserAgent);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
-    curl_easy_setopt(c, CURLOPT_CAINFO, kCaFile);
+    // Plain HTTP too: a Calibre server on the home network.
+    curl_easy_setopt(c, CURLOPT_PROTOCOLS,
+                     (long)(CURLPROTO_HTTPS | CURLPROTO_HTTP));
+    if (!login.empty()) {
+      curl_easy_setopt(c, CURLOPT_USERPWD, login.c_str());
+      curl_easy_setopt(c, CURLOPT_HTTPAUTH, (long)CURLAUTH_ANY);
+    }
+    curl_easy_setopt(c, CURLOPT_CAINFO, CaFile());
     curl_easy_setopt(c, CURLOPT_CAPATH, (char *)nullptr); // no CA folder
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -499,12 +605,9 @@ bool Request(const std::string &url, const std::vector<std::string> &headers,
       curl_off_t bytes = 0;
       curl_easy_getinfo(c, CURLINFO_NUM_CONNECTS, &newConns);
       curl_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &bytes);
-      std::string path = target.substr(std::min(target.size(),
-                                                8 + HostOf(target).size()));
-      size_t q = path.find('?');
       DebugLogger::Log("Http: %s %s -> %ld, %lld bytes, %u ms, %s",
                        sink.method ? sink.method : "GET",
-                       path.substr(0, q).c_str(), r.status, (long long)bytes,
+                       PathOf(target).c_str(), r.status, (long long)bytes,
                        (sceKernelGetSystemTimeLow() - t0) / 1000,
                        newConns ? "new connection" : "reused connection");
     }

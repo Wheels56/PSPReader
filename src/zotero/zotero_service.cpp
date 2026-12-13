@@ -16,11 +16,6 @@
 
 using namespace ZoteroService;
 
-bool Status::Pending(const std::string &key) const {
-  return current == key ||
-         std::find(queue.begin(), queue.end(), key) != queue.end();
-}
-
 namespace {
 
 SDL_mutex *g_mu = nullptr;
@@ -37,6 +32,7 @@ bool g_syncWanted = false; // send / fetch reading positions
 SyncState g_sync;
 uint32_t g_lastListed = 0; // SDL ticks
 ZoteroConfig g_cfg;
+std::string g_dir = "."; // the plugin folder: settings, cache, positions
 ZoteroShelf g_shelf;
 Status g_st;
 
@@ -45,9 +41,11 @@ struct Lock {
   ~Lock() { SDL_UnlockMutex(g_mu); }
 };
 
-std::string CachePath() { return "zotero_" + g_cfg.userId + ".cache"; }
+std::string CachePath() {
+  return g_dir + "/zotero_" + g_cfg.userId + ".cache";
+}
 std::string PositionsPath() {
-  return "zotero_" + g_cfg.userId + ".positions";
+  return g_dir + "/zotero_" + g_cfg.userId + ".positions";
 }
 
 void WriteText(const std::string &text, const std::string &path);
@@ -111,8 +109,8 @@ long long FreeSpace() {
 }
 
 bool EnsureOnline(std::string &err) {
-  if (Net::IsConnected())
-    return true;
+  if (Net::IsConnected()) // another plugin's Wi-Fi: hold it too
+    return Net::Connect(g_cfg.wifiProfile, 20000, err, Net::kClientZotero);
   if (sceWlanGetSwitchState() == 0) {
     err = "Turn on the Wi-Fi switch to reach Zotero";
     return false;
@@ -123,7 +121,7 @@ bool EnsureOnline(std::string &err) {
     g_st.phase = CONNECTING;
     profile = g_cfg.wifiProfile;
   }
-  if (!Net::Connect(profile, 20000, err)) {
+  if (!Net::Connect(profile, 20000, err, Net::kClientZotero)) {
     err = "Wi-Fi: " + err;
     return false;
   }
@@ -402,7 +400,7 @@ int Worker(void *) {
       if (!g_screenOpen && g_st.online) {
         g_st.online = false;
         SDL_UnlockMutex(g_mu);
-        Net::Disconnect(); // save battery once nothing needs Wi-Fi
+        Net::Disconnect(Net::kClientZotero); // save battery once nothing needs Wi-Fi
         DebugLogger::Log("Zotero: Wi-Fi off");
         SDL_LockMutex(g_mu);
         continue;
@@ -439,11 +437,14 @@ int Worker(void *) {
 
 } // namespace
 
-void ZoteroService::Start() {
+void ZoteroService::Start(const std::string &dir) {
   if (g_thread)
     return;
+  g_dir = dir;
   ZoteroConfig cfg;
-  bool configured = ZoteroClient::LoadConfig(cfg) && cfg.Valid();
+  bool configured =
+      ZoteroClient::LoadConfig(cfg, (dir + "/settings.txt").c_str()) &&
+      cfg.Valid();
   g_mu = SDL_CreateMutex();
   g_cv = SDL_CreateCond();
   Lock l;

@@ -24,8 +24,11 @@
 //   17. Zotero shelf: titles, filters, the cache file (also fuzzed)
 //   18. EPUB CFIs and Zotero reading positions (also fuzzed)
 //   16. Zotero API: config, URLs, response parsing
+//   19. Calibre content server: settings, URLs, replies, CFIs
 
 #include "html_text_extractor.h"
+#include "calibre_api.h"
+#include "net_login.h"
 #include "debug_logger.h"
 #include "blank_line_layout.h"
 #include "hyphenator.h"
@@ -1190,6 +1193,171 @@ int main(int argc, char **argv) {
     check("sync: a cut-off state file is refused",
           !PositionSync::Parse(cutState, back) && back.books.empty() &&
               !PositionSync::Parse("x\nEND\n", back));
+  }
+
+  // 19. Calibre content server
+  {
+    CalibreConfig c;
+    check("calibre: host and port",
+          CalibreApi::ParseConfig("# my server\nserver = 192.168.1.20\n"
+                                  "port = 8081\nusername = reader\n"
+                                  "password = p:w d\nwifi = 2\n",
+                                  c) &&
+              c.baseUrl == "http://192.168.1.20:8081" &&
+              c.username == "reader" && c.password == "p:w d" &&
+              c.wifiProfile == 2 && c.library.empty());
+    check("calibre: calibre's port by default",
+          CalibreApi::ParseConfig("server = books.local", c) &&
+              c.baseUrl == "http://books.local:8080");
+    check("calibre: a URL with a path is kept",
+          CalibreApi::ParseConfig("server = https://example.org/calibre/\n"
+                                  "library = Calibre Library",
+                                  c) &&
+              c.baseUrl == "https://example.org/calibre" &&
+              c.library == "Calibre Library");
+    check("calibre: host:port",
+          CalibreApi::ParseConfig("server=10.0.0.5:9000", c) &&
+              c.baseUrl == "http://10.0.0.5:9000");
+    check("calibre: no server or a bad one is refused",
+          !CalibreApi::ParseConfig("username = x", c) &&
+              !CalibreApi::ParseConfig("server = ftp://x", c) &&
+              !CalibreApi::ParseConfig("server = a b", c) && !c.Valid());
+
+    CalibreApi::ParseConfig("server = 10.0.0.5:8080\nusername = u\n"
+                            "password = p",
+                            c);
+    check("calibre: URLs",
+          CalibreApi::SearchUrl(c, "Calibre_Library", 200, 100) ==
+                  "http://10.0.0.5:8080/ajax/search/Calibre_Library?query="
+                  "formats%3AEPUB&sort=sort&sort_order=asc&num=100&"
+                  "offset=200" &&
+              CalibreApi::BooksUrl(c, "lib", {1, 22}) ==
+                  "http://10.0.0.5:8080/ajax/books/lib?ids=1,22" &&
+              CalibreApi::DownloadUrl(c, "my lib", 7) ==
+                  "http://10.0.0.5:8080/get/EPUB/7/my%20lib" &&
+              CalibreApi::GetPositionUrl(c, "lib", 7) ==
+                  "http://10.0.0.5:8080/book-get-last-read-position/lib/"
+                  "7-EPUB" &&
+              CalibreApi::SetPositionUrl(c, "lib", 7) ==
+                  "http://10.0.0.5:8080/book-set-last-read-position/lib/7/"
+                  "EPUB");
+    std::vector<std::string> h = CalibreApi::Headers(c);
+    check("calibre: the login goes in as a login entry",
+          h.size() == 1 && h[0] == std::string(kLoginHeader) + "u:p");
+    CalibreConfig anon;
+    CalibreApi::ParseConfig("server = x", anon);
+    check("calibre: no login without a username",
+          CalibreApi::Headers(anon).empty());
+
+    const char *info = "{\"library_map\":{\"Calibre_Library\":\"Calibre "
+                       "Library\",\"Papers\":\"Papers\"},"
+                       "\"default_library\":\"Calibre_Library\"}";
+    std::string lib, err;
+    check("calibre: the default library",
+          CalibreApi::PickLibrary(info, "", lib, err) &&
+              lib == "Calibre_Library");
+    check("calibre: a library by name or id, any case",
+          CalibreApi::PickLibrary(info, "calibre library", lib, err) &&
+              lib == "Calibre_Library" &&
+              CalibreApi::PickLibrary(info, "PAPERS", lib, err) &&
+              lib == "Papers");
+    check("calibre: a missing library is reported",
+          !CalibreApi::PickLibrary(info, "Novels", lib, err) &&
+              err.find("Novels") != std::string::npos &&
+              !CalibreApi::PickLibrary("[1]", "", lib, err));
+
+    std::vector<int> ids;
+    int total = 0;
+    check("calibre: search page",
+          CalibreApi::ParseSearch("{\"total_num\":3,\"sort_order\":\"asc\","
+                                  "\"book_ids\":[5,2,9],\"offset\":0}",
+                                  ids, total) &&
+              total == 3 && ids.size() == 3 && ids[0] == 5 && ids[2] == 9);
+    check("calibre: a bad search reply is refused",
+          !CalibreApi::ParseSearch("{\"total_num\":1}", ids, total));
+
+    const char *books =
+        "{\"5\":{\"title\":\"A Synthetic Tale\",\"authors\":[\"Ann Writer\"],"
+        "\"formats\":[\"EPUB\",\"PDF\"],\"pubdate\":\"1938-04-01T00:00:00+00:00\","
+        "\"last_modified\":\"2026-01-02T03:04:05+00:00\",\"tags\":[\"Fiction\","
+        "\"Space\"],\"format_metadata\":{\"epub\":{\"size\":200751}}},"
+        "\"2\":{\"title\":\"\",\"authors\":[\"A\",\"B\"],\"formats\":[\"epub\"],"
+        "\"pubdate\":\"0101-01-01T00:00:00+00:00\",\"tags\":[\"fiction\","
+        "\"Fiction\"]},"
+        "\"9\":{\"title\":\"Only a PDF\",\"formats\":[\"PDF\"]}}";
+    std::vector<ZoteroBook> list;
+    std::vector<ZoteroCollection> tags;
+    bool ok = CalibreApi::ParseBooks(books, {5, 2, 9, 11}, list, tags);
+    check("calibre: books with an EPUB, in search order",
+          ok && list.size() == 2 && list[0].key == "5" && list[1].key == "2");
+    check("calibre: book details",
+          ok && list.size() == 2 && list[0].title == "A Synthetic Tale" &&
+              list[0].creators == "Ann Writer" && list[0].year == "1938" &&
+              list[0].size == 200751 && list[0].Uploaded() &&
+              list[1].title == "Untitled" && list[1].creators == "A and B" &&
+              list[1].year.empty() && list[1].size == -1);
+    ZoteroShelf shelf = CalibreApi::MakeShelf(list, tags);
+    check("calibre: tags become the L/R collections",
+          shelf.collections.size() == 3 &&
+              shelf.collections[0].name == "Fiction" &&
+              shelf.collections[2].name == "Space" &&
+              Shelf::Filter(shelf, 0).size() == 2 &&
+              Shelf::Filter(shelf, 2).size() == 1);
+
+    check("calibre: local paths",
+          CalibreApi::LocalPath(42) == "books/calibre-42.epub" &&
+              CalibreApi::IdFromPath("books/calibre-42.epub") == 42 &&
+              CalibreApi::IdFromPath("calibre-7.epub") == 7 &&
+              CalibreApi::IdFromPath("books/zotero-ABCD2345.epub") == -1 &&
+              CalibreApi::IdFromPath("books/calibre-.epub") == -1 &&
+              CalibreApi::IdFromPath("books/calibre-4x.epub") == -1);
+
+    std::vector<CalibrePosition> pos;
+    ok = CalibreApi::ParsePositions(
+        "{\"5:EPUB\":[{\"device\":\"PSPReader\",\"cfi\":\"epubcfi(/4/2/4/1:0)\","
+        "\"epoch\":300.5,\"pos_frac\":0.1,\"format\":\"EPUB\",\"user\":null},"
+        "{\"device\":\"browser-abc\",\"cfi\":\"epubcfi(/8/2/4/2/1:7)\","
+        "\"epoch\":200,\"pos_frac\":0.25},"
+        "{\"device\":\"phone\",\"cfi\":\"epubcfi(/10/2/4)\",\"epoch\":250,"
+        "\"pos_frac\":0.3}]}",
+        pos);
+    const CalibrePosition *n =
+        ok ? CalibreApi::Newest(pos, CalibreApi::kDevice) : nullptr;
+    check("calibre: the newest position from another device",
+          ok && pos.size() == 3 && n && n->device == "phone" &&
+              n->epoch == 250 && n->fraction == 0.3 &&
+              CalibreApi::NewestEpoch(pos) == 300.5);
+    check("calibre: no positions",
+          CalibreApi::ParsePositions("{}", pos) && pos.empty() &&
+              !CalibreApi::Newest(pos, "x"));
+
+    check("calibre: its CFIs become PSPReader's",
+          CalibreApi::ToPspCfi("epubcfi(/8/2/4/2/1:7)") == "/6/8!/4/2/1:7" &&
+              CalibreApi::ToPspCfi("epubcfi(/10/2[html]/4[body]/6)") ==
+                  "/6/10!/4/6" &&
+              CalibreApi::ToPspCfi("epubcfi(/6)") == "/6/6!" &&
+              CalibreApi::ToPspCfi("epubcfi(/8/2/4/1:3@50:50)") ==
+                  "/6/8!/4/1:3");
+    check("calibre: CFIs it cannot use are refused",
+          CalibreApi::ToPspCfi("").empty() &&
+              CalibreApi::ToPspCfi("/6/8!/4").empty() &&
+              CalibreApi::ToPspCfi("epubcfi(/7/2/4)").empty() &&
+              CalibreApi::ToPspCfi("epubcfi(/8/4/4)").empty());
+    check("calibre: PSPReader's CFIs become calibre's",
+          CalibreApi::FromPspCfi("/6/16!/4/2/2/1:12") ==
+                  "epubcfi(/16/2/4/2/2/1:12)" &&
+              CalibreApi::FromPspCfi("/6/4!/4/6") == "epubcfi(/4/2/4/6)" &&
+              CalibreApi::FromPspCfi("/6/4!") == "epubcfi(/4)" &&
+              CalibreApi::FromPspCfi("junk").empty());
+    check("calibre: CFIs survive the round trip",
+          CalibreApi::ToPspCfi(CalibreApi::FromPspCfi("/6/12!/4/8/3:40")) ==
+              "/6/12!/4/8/3:40");
+    check("calibre: the position to send",
+          CalibreApi::PositionJson("epubcfi(/8/2/4/1:0)", 0.25) ==
+                  "{\"device\":\"PSPReader\",\"cfi\":\"epubcfi(/8/2/4/1:0)\","
+                  "\"pos_frac\":0.2500}" &&
+              CalibreApi::PositionJson("a\"b", -1).find("a\\\"b") !=
+                  std::string::npos);
   }
 
   printf("\n%d passed, %d failed\n", passes, failures);
