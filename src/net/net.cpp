@@ -123,7 +123,7 @@ const char *CaFile() {
   }
   return path;
 }
-const char *kUserAgent = "PSPReader/2.2 (PSP; libcurl)";
+const char *kUserAgent = "PSPReader/2.3 (PSP; libcurl)";
 } // namespace
 
 bool Net::Init(std::string &err) {
